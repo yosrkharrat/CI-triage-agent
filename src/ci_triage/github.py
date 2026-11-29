@@ -37,7 +37,9 @@ import httpx
 
 from ci_triage.models import FixtureMeta, HistoricalRun, Job, RunHistory, WorkflowRun
 
-API_ROOT = "https://api.github.com"
+#: GitHub Actions sets `GITHUB_API_URL` (to a GitHub Enterprise host where there
+#: is one). The failure harness in `chaos/` points it at a fake GitHub.
+API_ROOT = os.environ.get("GITHUB_API_URL") or "https://api.github.com"
 _RUN_URL = re.compile(r"github\.com/([^/]+)/([^/]+)/actions/runs/(\d+)")
 _LOG_PREFIX = re.compile(r"^\d+_")
 #: Characters the log archiver cannot put in a filename. They are not handled
@@ -81,11 +83,16 @@ def _with_retry(call, *, attempts: int = 3, base_delay: float = 1.5, what: str =
             if attempt == attempts - 1:
                 break
             time.sleep(base_delay * (2**attempt))
-    raise GitHubError(f"{what} failed after {attempts} attempts: {last}") from last
+    raise GitHubUnavailable(f"{what} failed after {attempts} attempts: {last}") from last
 
 
 class GitHubError(RuntimeError):
     pass
+
+
+class GitHubUnavailable(GitHubError):
+    """GitHub kept timing out or answering 5xx through every retry. Unlike a
+    404, a later attempt can succeed."""
 
 
 class RateLimited(GitHubError):
