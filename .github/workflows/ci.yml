@@ -32,6 +32,62 @@ jobs:
       - name: Test
         run: uv run pytest -q -rs
 
+  # The regression gate: score the corpus and fail if citations got worse
+  # (src/ci_triage/gate.py). Verdicts are cached under a hash of everything the
+  # model sees, and the cache is restored here, so a PR that leaves the prompt,
+  # the log reduction and the model alone costs nothing; one that changes them
+  # pays for exactly the fixtures it changed. Skipped until the corpus bucket
+  # and a model key are configured, and on fork PRs, which get neither.
+  regression-gate:
+    if: vars.CI_TRIAGE_CORPUS_BUCKET != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # read the corpus bucket via OIDC; no key in secrets
+    env:
+      GATE_MODEL: ${{ vars.CI_TRIAGE_GATE_MODEL || 'groq:openai/gpt-oss-120b' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - run: uv sync --locked
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Fetch the corpus
+        run: gcloud storage cat "gs://${{ vars.CI_TRIAGE_CORPUS_BUCKET }}/corpus.tar.gz" | tar xz
+
+      # Keyed on the commit so every run saves what it paid for; restored from
+      # the newest entry of any earlier commit.
+      - uses: actions/cache@v4
+        with:
+          path: .triage-cache
+          key: triage-cache-${{ github.sha }}
+          restore-keys: triage-cache-
+
+      - name: Score the corpus
+        env:
+          GROQ_API_KEY: ${{ secrets.GATE_GROQ_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.GATE_ANTHROPIC_API_KEY }}
+        # Exit code 2 means the sweep stopped early; the gate judges that.
+        run: uv run ci-triage eval --model "$GATE_MODEL" --json gate-report.json || test $? -eq 2
+
+      - name: Gate
+        run: uv run ci-triage gate gate-report.json --model "$GATE_MODEL" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-report
+          path: gate-report.json
+
   dashboard:
     runs-on: ubuntu-latest
     defaults:
