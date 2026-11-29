@@ -133,12 +133,14 @@ resource "google_cloud_run_v2_service_iam_member" "api_public" {
 }
 
 # --------------------------------------------------------------------------
-# worker: no ingress at all. A Temporal worker long-polls the server, so its
+# worker (managed shape): no ingress at all. A Temporal worker long-polls the server, so its
 # CPU must stay allocated between requests (cpu_idle = false) and at least one
 # instance must exist. It answers /healthz only so Cloud Run knows it is up.
 # --------------------------------------------------------------------------
 
 resource "google_cloud_run_v2_service" "worker" {
+  # managed shape only; the free shape runs the worker on the Temporal VM.
+  count               = local.managed ? 1 : 0
   name                = "${local.name}-worker"
   location            = var.region
   ingress             = "INGRESS_TRAFFIC_INTERNAL_ONLY"
@@ -147,6 +149,8 @@ resource "google_cloud_run_v2_service" "worker" {
 
   template {
     service_account = google_service_account.worker.email
+    # Cloud Storage volumes need the second-generation environment.
+    execution_environment = "EXECUTION_ENVIRONMENT_GEN2"
 
     scaling {
       min_instance_count = var.worker_min_instances

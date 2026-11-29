@@ -24,7 +24,9 @@ resource "google_compute_subnetwork" "temporal" {
 }
 
 # Private services access, which is how Cloud SQL gets a private IP in this VPC.
+# managed shape only.
 resource "google_compute_global_address" "sql_range" {
+  count         = local.managed ? 1 : 0
   name          = "${local.name}-sql"
   purpose       = "VPC_PEERING"
   address_type  = "INTERNAL"
@@ -33,13 +35,17 @@ resource "google_compute_global_address" "sql_range" {
 }
 
 resource "google_service_networking_connection" "sql" {
+  count                   = local.managed ? 1 : 0
   network                 = google_compute_network.vpc.id
   service                 = "servicenetworking.googleapis.com"
-  reserved_peering_ranges = [google_compute_global_address.sql_range.name]
+  reserved_peering_ranges = [google_compute_global_address.sql_range[0].name]
 }
 
-# Outbound internet for the VM (pulling the Temporal image) and for Cloud Run
-# traffic routed through the VPC (the model provider, GitHub).
+# Outbound internet for the VM, which has no public address: pulling images,
+# and in the free shape the worker's calls to GitHub and the model provider.
+# The one piece of the free shape outside the always-free allowances
+# (about $1/month per VM plus $0.045 per GB processed), and cheaper than the
+# public IPv4 address that would replace it (about $3.65/month).
 resource "google_compute_router" "nat" {
   name    = "${local.name}-nat"
   network = google_compute_network.vpc.id

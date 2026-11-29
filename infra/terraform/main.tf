@@ -1,26 +1,33 @@
-# ci-triage on GCP
+# ci-triage on GCP, in one of two shapes (var.shape).
 #
-#   GitHub ──webhook──▶ Cloud Run: api (public, signature-checked)
+# free (default): inside the always-free allowances, ~$3-5/month for Cloud NAT.
+#
+#   GitHub ──webhook──▶ Cloud Run: api (public, signature-checked, scales to zero)
 #                           │  start_workflow / update / query
 #                           ▼
-#                  VM: Temporal server (private IP only) ──▶ Cloud SQL Postgres (private IP)
-#                           ▲
-#                           │ long-poll
-#                  Cloud Run: worker (no ingress, CPU always on)
-#                     │   │   └──▶ Cloud Run Job: sandbox (own SA, no roles, no VPC)
-#                     │   └──▶ GCS: captures (mounted), sandbox results
-#                     └──▶ model provider, GitHub
+#                  VM e2-micro (private IP only)
+#                     ├── Temporal dev server, SQLite on the VM's disk
+#                     └── worker ──▶ model provider, GitHub (through Cloud NAT)
+#                           └──▶ Cloud Run Job: sandbox (own SA, one role, no VPC)
+#
+# managed: Temporal on an e2-small VM backed by Cloud SQL Postgres (private IP),
+# the worker on Cloud Run (no ingress, CPU always on), captures on a mounted
+# bucket. ~$85/month.
 #
 # Secrets are Secret Manager entries whose *values* are added outside Terraform
 # (`gcloud secrets versions add`), so they never sit in the state file. The one
 # exception is the database password, generated here: see database.tf.
 
 locals {
-  name   = "ci-triage"
-  labels = { app = "ci-triage", managed-by = "terraform" }
+  managed = var.shape == "managed"
+  name    = "ci-triage"
+  labels  = { app = "ci-triage", managed-by = "terraform" }
 
   services = [
     "artifactregistry.googleapis.com",
+    "billingbudgets.googleapis.com",
+    "cloudbuild.googleapis.com",
+    "cloudresourcemanager.googleapis.com",
     "compute.googleapis.com",
     "iam.googleapis.com",
     "iamcredentials.googleapis.com",
@@ -32,9 +39,10 @@ locals {
     "storage.googleapis.com",
   ]
 
-  registry  = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.images.repository_id}"
-  app_image = "${local.registry}/app:${var.image_tag}"
-  box_image = "${local.registry}/sandbox:${var.image_tag}"
+  registry       = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.images.repository_id}"
+  app_image      = "${local.registry}/app:${var.image_tag}"
+  box_image      = "${local.registry}/sandbox:${var.image_tag}"
+  temporal_image = "${local.registry}/temporal:${var.image_tag}"
 }
 
 resource "google_project_service" "enabled" {
@@ -49,12 +57,21 @@ resource "google_artifact_registry_repository" "images" {
   format        = "DOCKER"
   labels        = local.labels
 
-  # Keep the last ten images; a deploy can always roll back that far.
+  # Keep the last three versions of each image, so a deploy can roll back
+  # twice. The free allowance is 0.5 GB, and the sandbox image alone is ~1 GB.
+  cleanup_policy_dry_run = false
   cleanup_policies {
     id     = "keep-recent"
     action = "KEEP"
     most_recent_versions {
-      keep_count = 10
+      keep_count = 3
+    }
+  }
+  cleanup_policies {
+    id     = "delete-older"
+    action = "DELETE"
+    condition {
+      older_than = "604800s"
     }
   }
 

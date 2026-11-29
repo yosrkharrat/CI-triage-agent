@@ -1,6 +1,7 @@
 # 0006. GCP: Cloud Run, Cloud SQL, Temporal self-hosted on a VM
 
-Date: 2026-11-29 · Status: accepted, not yet applied
+Date: 2026-11-29 · Status: accepted as the `managed` shape; the default is
+now the free shape ([0010](0010-free-tier-default.md))
 
 ## Context
 
@@ -36,8 +37,10 @@ GCP (`infra/terraform/`):
 - About $85 a month before model tokens, most of it the always-on worker
   (~$55). Running the worker on the Temporal VM instead (an `e2-medium`,
   ~$25 for both) gives up the per-service isolation.
-- Not applied, not validated by `terraform validate` yet. The Temporal VM's
-  TLS settings for Cloud SQL are the likeliest first-apply failure.
-- Gaps against the design doc: no billing budget alerts yet; no
-  `modules/` + `envs/dev` split; Terraform is applied by hand, CI deploys
-  images only.
+- Validated in CI on every change (`terraform fmt`, `validate`); not applied
+  yet. The Temporal VM's TLS settings for Cloud SQL are the likeliest
+  first-apply failure.
+- A monthly budget with alerts at 50%, 90% and 100% (`budget.tf`) is part of
+  the first apply.
+- Gaps against the design doc: no `modules/` + `envs/dev` split; Terraform is
+  applied by hand, CI deploys images only.

@@ -27,6 +27,11 @@ Temporal changed, measured, is in [TEMPORAL.md](../TEMPORAL.md).
                                                   └──────────────┘        (role-less, no VPC)
 ```
 
+Two shapes deploy this ([ADR 0010](adr/0010-free-tier-default.md)). The
+default, `free`, puts Temporal (the dev server, SQLite on disk) and the worker
+together on one e2-micro VM, inside GCP's always-free allowances. `managed`,
+drawn above, splits them: Temporal on Cloud SQL, the worker on Cloud Run.
+
 | component | runs | holds | reaches |
 | --- | --- | --- | --- |
 | intake | `ci-triage serve --engine temporal` | nothing; it can restart or scale freely | Temporal |
@@ -145,8 +150,8 @@ own throughput is not a concern at this volume.
 
 - Delegation (handing a fix to Claude and following it through CI) still
   runs on the SQLite engine; it moves next, as a child workflow.
-- Sandbox egress allowlist; billing budget alerts; Terraform `plan`/`apply`
-  from CI; worker versioning for rolling deploys.
+- Sandbox egress allowlist; Terraform `plan`/`apply` from CI; worker
+  versioning for rolling deploys.
 - Progress streaming to the dashboard from the workflow, and the review
   "edit" decision.
 - The deployed stack: Terraform is written, not applied.

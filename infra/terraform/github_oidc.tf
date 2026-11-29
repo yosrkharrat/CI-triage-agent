@@ -71,7 +71,8 @@ resource "google_cloud_run_v2_service_iam_member" "deployer_rolls_api" {
 }
 
 resource "google_cloud_run_v2_service_iam_member" "deployer_rolls_worker" {
-  name     = google_cloud_run_v2_service.worker.name
+  count    = local.managed ? 1 : 0
+  name     = google_cloud_run_v2_service.worker[0].name
   location = var.region
   role     = "roles/run.developer"
   member   = "serviceAccount:${google_service_account.deployer.email}"

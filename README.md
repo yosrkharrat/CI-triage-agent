@@ -174,9 +174,12 @@ against a baseline taken first:
 - **Regression gate** ([`gate.py`](src/ci_triage/gate.py)): CI scores the
   corpus and fails when the citation rate drops by more than noise can
   explain. Traces go to Langfuse or any OTLP backend.
-- **Deployment** ([infra/](infra/README.md)): Terraform for Cloud Run, Cloud
-  SQL, a Temporal VM, Secret Manager, a sandbox Cloud Run Job with its own
-  locked-down identity, and keyless deploys from GitHub Actions over OIDC.
+- **Deployment** ([infra/](infra/README.md)): Terraform for GCP in two
+  shapes. The default fits GCP's free tier (~$3–5 a month): Temporal and the
+  worker on one e2-micro VM, the webhook intake on Cloud Run. The managed shape
+  (~$85) adds Cloud SQL and a Cloud Run worker. Both have Secret Manager, a
+  sandbox Cloud Run Job with its own locked-down identity, budget alerts, and
+  keyless deploys from GitHub Actions over OIDC.
 
 ## The idea it is built around
 

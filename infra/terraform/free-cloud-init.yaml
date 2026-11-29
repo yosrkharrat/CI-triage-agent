@@ -1,0 +1,156 @@
+#cloud-config
+# The free shape's VM (temporal.tf): Container-Optimized OS on an e2-micro,
+# running the Temporal dev server and the ci-triage worker as two containers.
+#
+# COS has docker, curl, base64 and docker-credential-gcr, and no package
+# manager. Secrets are read with the metadata server's token and the Secret
+# Manager REST API, written to /run (tmpfs, gone at reboot), and never baked
+# into an image or the instance metadata.
+#
+# Memory: 1 GB in all. Each container gets a hard limit, so the one that
+# outgrows it is restarted on its own instead of the kernel picking a victim.
+
+write_files:
+  - path: /var/lib/ci-triage/setup.sh
+    permissions: "0700"
+    content: |
+      set -euo pipefail
+      mkdir -p /var/lib/ci-triage/home /var/lib/ci-triage/data /var/lib/temporal /run/ci-triage
+      chown 10001:10001 /var/lib/ci-triage/data
+      chown 10002:10002 /var/lib/temporal
+      HOME=/var/lib/ci-triage/home docker-credential-gcr configure-docker --registries=${registry}
+
+  - path: /var/lib/ci-triage/fetch-secrets.sh
+    permissions: "0700"
+    content: |
+      set -euo pipefail
+      token=$(curl -sf -H 'Metadata-Flavor: Google' \
+        'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token' \
+        | sed -E 's/.*"access_token":"([^"]+)".*/\1/')
+      # Print a secret's latest value, or nothing when it has no version yet
+      # (the Langfuse keys are optional).
+      secret() {
+        curl -sf -H "Authorization: Bearer $token" \
+          "https://secretmanager.googleapis.com/v1/$1:access" \
+          | sed -nE 's/.*"data": *"([^"]+)".*/\1/p' | base64 -d || true
+      }
+      mkdir -p /run/ci-triage
+      umask 077
+      secret '${secrets.github_app_key}' > /run/ci-triage/app.pem
+      chown 10001:10001 /run/ci-triage/app.pem
+      lf_public=$(secret '${secrets.langfuse_public}')
+      lf_secret=$(secret '${secrets.langfuse_secret}')
+      {
+        echo "TEMPORAL_ADDRESS=127.0.0.1:7233"
+        echo "GITHUB_APP_ID=${github_app_id}"
+        echo "GITHUB_APP_PRIVATE_KEY_FILE=/secrets/app.pem"
+        echo "CI_TRIAGE_MODEL=${model}"
+        echo "${model_key_env}=$(secret '${secrets.model_key}')"
+        echo "CI_TRIAGE_POST_COMMENTS=${post_comments}"
+        echo "CI_TRIAGE_CAPTURES=/data/captures"
+        echo "CI_TRIAGE_CACHE=/data/verdict-cache"
+        echo "CI_TRIAGE_CONCURRENCY=1"
+        echo "CI_TRIAGE_SANDBOX=cloudrun"
+        echo "CI_TRIAGE_SANDBOX_JOB=${sandbox_job}"
+        echo "CI_TRIAGE_SANDBOX_BUCKET=${sandbox_bucket}"
+        echo "PYDANTIC_AI_NO_BANNER=1"
+        if [ -n "$lf_public" ] && [ -n "$lf_secret" ]; then
+          echo "LANGFUSE_HOST=${langfuse_host}"
+          echo "LANGFUSE_PUBLIC_KEY=$lf_public"
+          echo "LANGFUSE_SECRET_KEY=$lf_secret"
+        fi
+      } > /run/ci-triage/worker.env
+
+  # Pull-based deploys: CI pushes `:latest`; this pulls it and restarts only
+  # the container whose image changed. CI needs no access to the VM.
+  - path: /var/lib/ci-triage/update.sh
+    permissions: "0700"
+    content: |
+      set -uo pipefail
+      export HOME=/var/lib/ci-triage/home
+      roll() {
+        before=$(docker image inspect --format '{{.Id}}' "$1" 2>/dev/null || echo none)
+        docker pull -q "$1" >/dev/null || return 0
+        after=$(docker image inspect --format '{{.Id}}' "$1")
+        if [ "$before" != "$after" ]; then
+          echo "new image for $2, restarting"
+          systemctl restart "$2"
+        fi
+      }
+      roll '${temporal_image}' temporal.service
+      roll '${app_image}' ci-triage-worker.service
+
+  - path: /etc/systemd/system/temporal.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Temporal dev server (SQLite on /var/lib/temporal)
+      Wants=network-online.target docker.service
+      After=network-online.target docker.service
+
+      [Service]
+      Environment=HOME=/var/lib/ci-triage/home
+      Restart=always
+      RestartSec=5
+      ExecStartPre=/bin/bash /var/lib/ci-triage/setup.sh
+      ExecStartPre=-/usr/bin/docker rm -f temporal
+      ExecStartPre=-/usr/bin/docker pull ${temporal_image}
+      ExecStart=/usr/bin/docker run --rm --name temporal --network host --memory 320m \
+        -v /var/lib/temporal:/data ${temporal_image} \
+        server start-dev --headless --ip 0.0.0.0 --port 7233 \
+        --db-filename /data/temporal.db --log-level warn
+      ExecStop=/usr/bin/docker stop temporal
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/systemd/system/ci-triage-worker.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=ci-triage Temporal worker
+      Wants=temporal.service
+      After=temporal.service
+
+      [Service]
+      Environment=HOME=/var/lib/ci-triage/home
+      Restart=always
+      RestartSec=10
+      ExecStartPre=/bin/bash /var/lib/ci-triage/fetch-secrets.sh
+      ExecStartPre=-/usr/bin/docker rm -f ci-triage-worker
+      ExecStartPre=-/usr/bin/docker pull ${app_image}
+      ExecStart=/usr/bin/docker run --rm --name ci-triage-worker --network host --memory 480m \
+        --env-file /run/ci-triage/worker.env \
+        -v /run/ci-triage/app.pem:/secrets/app.pem:ro -v /var/lib/ci-triage/data:/data \
+        ${app_image} ci-triage worker
+      ExecStop=/usr/bin/docker stop ci-triage-worker
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/systemd/system/ci-triage-update.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Roll the Temporal and worker containers to the latest images
+
+      [Service]
+      Type=oneshot
+      ExecStart=/bin/bash /var/lib/ci-triage/update.sh
+
+  - path: /etc/systemd/system/ci-triage-update.timer
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Check for new images every five minutes
+
+      [Timer]
+      OnBootSec=5min
+      OnUnitActiveSec=5min
+
+      [Install]
+      WantedBy=timers.target
+
+runcmd:
+  - systemctl daemon-reload
+  - systemctl enable --now temporal.service ci-triage-worker.service ci-triage-update.timer
