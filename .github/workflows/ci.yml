@@ -27,6 +27,22 @@ jobs:
       - name: Type check
         run: uv run mypy
 
+      # The Temporal dev server, for the workflow tests in test_temporal.py.
+      # Pinned, and checked against a hash recorded here rather than one
+      # fetched from the same release it is meant to vouch for.
+      - name: Install the Temporal CLI
+        env:
+          VERSION: 1.10.1
+          SHA256: 4c1500e2ce2d4de136e5fe8852d9b7f82eb62f19b6b383b3e0c040519a9d20b1
+        run: |
+          archive="temporal_cli_${VERSION}_linux_amd64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/temporalio/cli/releases/download/v${VERSION}/${archive}"
+          echo "${SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/temporal"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/temporal" temporal
+          echo "TEMPORAL_CLI=$RUNNER_TEMP/temporal/temporal" >> "$GITHUB_ENV"
+
       # Only one captured run is in git; tests that need the rest of the
       # corpus skip themselves. None of them call a model or GitHub.
       - name: Test
