@@ -1,0 +1,8 @@
+# The image needs src/, pyproject.toml, uv.lock and README.md. Everything else
+# is kept out of the build context, the 370 MB corpus above all.
+*
+!src/
+!pyproject.toml
+!uv.lock
+!README.md
+**/__pycache__

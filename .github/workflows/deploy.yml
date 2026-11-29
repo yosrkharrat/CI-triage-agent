@@ -1,0 +1,60 @@
+name: Deploy
+
+# Runs only after CI has passed on main. Authenticates to GCP with GitHub's
+# OIDC token: there is no service account key in this repository's secrets,
+# and the deployer identity can only be assumed from main (see
+# infra/terraform/github_oidc.tf).
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write   # mint the OIDC token; nothing else
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  REGION: ${{ vars.GCP_REGION }}
+  REGISTRY: ${{ vars.GCP_REGISTRY }}   # terraform output image_registry
+  TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  deploy:
+    if: >-
+      vars.GCP_DEPLOYER_SA != '' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build and push images
+        run: |
+          gcloud auth configure-docker "${REGISTRY%%/*}" --quiet
+          docker build -t "$REGISTRY/app:$TAG" .
+          docker build -t "$REGISTRY/sandbox:$TAG" sandbox
+          docker push "$REGISTRY/app:$TAG"
+          docker push "$REGISTRY/sandbox:$TAG"
+
+      # The worker goes first: a new intake must never start workflows that
+      # only a newer worker knows how to run.
+      - name: Roll out
+        run: |
+          gcloud run jobs update ci-triage-sandbox --region "$REGION" --image "$REGISTRY/sandbox:$TAG"
+          gcloud run services update ci-triage-worker --region "$REGION" --image "$REGISTRY/app:$TAG"
+          gcloud run services update ci-triage-api --region "$REGION" --image "$REGISTRY/app:$TAG"
