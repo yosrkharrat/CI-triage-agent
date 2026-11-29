@@ -22,4 +22,9 @@ terraform {
 provider "google" {
   project = var.project_id
   region  = var.region
+
+  # The budget API (and a few others) refuse user credentials unless a quota
+  # project is named; this bills those calls to the project itself.
+  user_project_override = true
+  billing_project       = var.project_id
 }

@@ -48,6 +48,24 @@ jobs:
       - name: Test
         run: uv run pytest -q -rs
 
+  # The infrastructure is checked on every change, without credentials: format,
+  # provider schemas and references. `plan` needs a project and comes later.
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.2
+
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+
   # The regression gate: score the corpus and fail if citations got worse
   # (src/ci_triage/gate.py). Verdicts are cached under a hash of everything the
   # model sees, and the cache is restored here, so a PR that leaves the prompt,
