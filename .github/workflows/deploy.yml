@@ -25,10 +25,15 @@ env:
   TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
+  # `branches: [main]` above matches the head branch's *name*, which a fork PR
+  # can also call main. So the run must also be a push, to this repository.
   deploy:
     if: >-
       vars.GCP_DEPLOYER_SA != '' &&
-      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+      (github.event_name == 'workflow_dispatch' || (
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     environment: production
     steps:

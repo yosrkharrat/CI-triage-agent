@@ -54,8 +54,9 @@ EVIDENCE = Evidence(job_name="build", log_path="2_build (ubuntu-22.04).txt", lin
                     line_end=1, quote="x", why="y")
 
 
-def verdict(confidence: float = 0.9, fix: str | None = None) -> Verdict:
-    return Verdict(category="infra", confidence=confidence, summary="s", reasoning="r",
+def verdict(confidence: float = 0.9, fix: str | None = None,
+            category: str = "infra") -> Verdict:
+    return Verdict(category=category, confidence=confidence, summary="s", reasoning="r",
                    evidence=[EVIDENCE], suggested_fix=fix)
 
 
@@ -63,11 +64,13 @@ class Stubs:
     """Activities with scripted answers, recording what they were asked."""
 
     def __init__(self, v: Verdict, *, cites_ok: bool = True, pulls: list[int] | None = None,
-                 diagnose_errors: list[Failure] | None = None):
+                 diagnose_errors: list[Failure] | None = None,
+                 reproduce_error: Failure | None = None):
         self.v, self.cites_ok = v, cites_ok
         self.pulls = [7] if pulls is None else pulls
         self.diagnose_errors = list(diagnose_errors or [])
         self.diagnose_calls = 0
+        self.reproduce_error = reproduce_error
         self.posts: list[PostRequest] = []
 
     @activity.defn(name="capture")
@@ -92,6 +95,8 @@ class Stubs:
 
     @activity.defn(name="reproduce")
     async def reproduce(self, req: ReproduceRequest) -> Reproduction:
+        if f := self.reproduce_error:
+            raise ApplicationError(str(f), f, type=f.kind.value, non_retryable=True)
         return Reproduction(ran=False)
 
     @activity.defn(name="find_pulls")
@@ -216,6 +221,22 @@ def test_a_request_too_large_is_not_retried(env) -> None:  # type: ignore[no-unt
     assert state.status is Status.FAILED
     assert state.failure is not None and state.failure.kind is FailureKind.TOO_LARGE
     assert stubs.diagnose_calls == 1
+
+
+def test_a_sandbox_that_fails_does_not_lose_the_diagnosis(env) -> None:  # type: ignore[no-untyped-def]
+    denied = Failure(kind=FailureKind.GITHUB_DENIED, message="403 from Cloud Run")
+    stubs = Stubs(verdict(category="regression"), reproduce_error=denied)
+
+    async def go(client: Client) -> RunState:
+        worker, handle = await start(client, stubs, OPTS.model_copy(update={"sandbox": True}),
+                                     ref())
+        async with worker:
+            return await handle.result()
+
+    state = run_in(env, go)
+    assert state.status is Status.POSTED and len(stubs.posts) == 1
+    assert state.reproduction is None
+    assert state.failure is not None and state.failure.kind is FailureKind.GITHUB_DENIED
 
 
 def test_a_quota_is_waited_out_for_as_long_as_the_provider_said(env) -> None:  # type: ignore[no-untyped-def]

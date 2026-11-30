@@ -62,3 +62,22 @@ def test_a_patch_too_big_to_pass_is_refused_before_anything_runs() -> None:
 
     r = sandbox(handler).run("u", "s", "c", patch="x" * (MAX_PATCH_BYTES + 1))
     assert r.setup_failed == "patch-too-large"
+
+
+def test_a_long_output_keeps_the_setup_marker() -> None:
+    import importlib.util
+    from pathlib import Path
+
+    from ci_triage.sandbox import _result
+
+    spec = importlib.util.spec_from_file_location(
+        "sandbox_entry", Path(__file__).parent.parent / "sandbox" / "entry.py")
+    entry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(entry)
+
+    raw = SETUP_OK + "\n" + "x" * 100 + "\n" * 2 + ("PASSED test\n" * 10_000) + "FAILED test_y\n"
+    clipped = entry.clip(raw)
+    assert len(clipped) < len(raw)
+    assert clipped.startswith(SETUP_OK)
+    assert clipped.endswith("FAILED test_y\n")
+    assert _result("pytest", "abc", False, 1, False, 0.0, clipped).setup_failed is None

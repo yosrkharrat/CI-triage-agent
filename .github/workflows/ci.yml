@@ -73,7 +73,10 @@ jobs:
   # pays for exactly the fixtures it changed. Skipped until the corpus bucket
   # and a model key are configured, and on fork PRs, which get neither.
   regression-gate:
-    if: vars.CI_TRIAGE_CORPUS_BUCKET != ''
+    if: >-
+      vars.CI_TRIAGE_CORPUS_BUCKET != '' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -99,22 +102,33 @@ jobs:
         run: gcloud storage cat "gs://${{ vars.CI_TRIAGE_CORPUS_BUCKET }}/corpus.tar.gz" | tar xz
 
       # Keyed on the commit so every run saves what it paid for; restored from
-      # the newest entry of any earlier commit.
-      - uses: actions/cache@v4
+      # the newest entry of any earlier commit. Saved below even when the gate
+      # fails: a sweep cut short by a quota resumes from there instead of
+      # paying for the same fixtures again.
+      - uses: actions/cache/restore@v4
         with:
           path: .triage-cache
           key: triage-cache-${{ github.sha }}
           restore-keys: triage-cache-
 
+      # A key of its own (GATE_*) keeps a cold-cache sweep from spending the
+      # live service's daily quota; without one, the repo's GROQ_API_KEY is used.
       - name: Score the corpus
         env:
-          GROQ_API_KEY: ${{ secrets.GATE_GROQ_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GATE_GROQ_API_KEY || secrets.GROQ_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.GATE_ANTHROPIC_API_KEY }}
         # Exit code 2 means the sweep stopped early; the gate judges that.
         run: uv run ci-triage eval --model "$GATE_MODEL" --json gate-report.json || test $? -eq 2
 
       - name: Gate
-        run: uv run ci-triage gate gate-report.json --model "$GATE_MODEL" >> "$GITHUB_STEP_SUMMARY"
+        shell: bash   # -o pipefail: the gate's exit code, not tee's
+        run: uv run ci-triage gate gate-report.json --model "$GATE_MODEL" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .triage-cache
+          key: triage-cache-${{ github.sha }}
 
       - uses: actions/upload-artifact@v4
         if: always()

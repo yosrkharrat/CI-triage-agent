@@ -671,3 +671,14 @@ def test_the_failing_step_of_this_fixture_is_an_action():
     # sweep's release job failed inside tauri-action: nothing to rerun, and the
     # tool says so rather than inventing a command.
     assert TriageContext(FIXTURE).failing_command() is None
+
+
+def test_the_sandbox_runs_at_most_max_reproductions_times():
+    from ci_triage.tools import MAX_REPRODUCTIONS
+
+    sandbox = _FakeSandbox()
+    ctx = TriageContext(FIXTURE, sandbox=sandbox)
+    for _ in range(MAX_REPRODUCTIONS + 2):
+        last = ctx.reproduce("cargo test")
+    assert len(sandbox.calls) == MAX_REPRODUCTIONS
+    assert "the limit" in last

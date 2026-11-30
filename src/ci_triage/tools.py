@@ -45,6 +45,10 @@ from ci_triage.models import FixtureMeta, Job, RunHistory, WorkflowRun
 if TYPE_CHECKING:
     from ci_triage.sandbox import Reproduction, Sandbox
 
+#: Sandbox runs one triage may make. Each can take ~15 minutes, and the
+#: diagnose step's timeout is sized for this many.
+MAX_REPRODUCTIONS = 2
+
 #: What `get_diff` says when there is no diff. A fixed, greppable phrase: the
 #: prompt names it, and the eval harness checks the agent did not treat it as
 #: evidence of anything.
@@ -596,6 +600,9 @@ class TriageContext:
         """Run `command` at the run's commit in the sandbox, patched or not."""
         if self.sandbox is None:
             return "No sandbox is configured for this run."
+        if len(self.reproductions) >= MAX_REPRODUCTIONS:
+            return (f"The sandbox has already run {MAX_REPRODUCTIONS} times for this triage, "
+                    "the limit. Conclude from what those runs and the logs show.")
         url = f"https://github.com/{self.run.repository.full_name}"
         r = self.sandbox.run(url, self.run.head_sha, command, patch)
         self.reproductions.append(r)

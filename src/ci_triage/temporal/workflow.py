@@ -93,6 +93,16 @@ LOCAL_RETRY = RetryPolicy(maximum_attempts=3, non_retryable_error_types=NEVER_RE
 HEARTBEAT_TIMEOUT = timedelta(seconds=20)
 
 
+def _failure(err: ActivityError) -> Failure:
+    """The typed failure an activity raised, or a BUG when it carried none."""
+    cause = err.cause
+    details = cause.details if isinstance(cause, ApplicationError) else ()
+    try:
+        return Failure.model_validate(details[0])
+    except (IndexError, ValueError):
+        return Failure(kind=FailureKind.BUG, message=str(cause or err)[:2000])
+
+
 @dataclass(frozen=True)
 class _Judged:
     """What `decide` reads off a verdict, assembled from the typed step results."""
@@ -154,12 +164,7 @@ class TriageWorkflow:
         try:
             return await self._triage(ref, opts)
         except ActivityError as err:
-            cause = err.cause
-            details = cause.details if isinstance(cause, ApplicationError) else ()
-            try:
-                failure = Failure.model_validate(details[0])
-            except (IndexError, ValueError):
-                failure = Failure(kind=FailureKind.BUG, message=str(cause or err)[:2000])
+            failure = _failure(err)
             assert self._state is not None
             self._move(status=Status.FAILED, reason=f"{self._state.step}: {failure}",
                        failure=failure)
@@ -177,7 +182,9 @@ class TriageWorkflow:
         diagnosis: Diagnosis = await workflow.execute_activity(
             "diagnose", DiagnoseRequest(capture=capture, model=opts.model, sandbox=opts.sandbox),
             result_type=Diagnosis,
-            start_to_close_timeout=timedelta(minutes=20), heartbeat_timeout=HEARTBEAT_TIMEOUT,
+            # Room for MAX_REPRODUCTIONS sandbox runs of up to ~17 min each, plus
+            # the model. A dead worker is still noticed by its heartbeat.
+            start_to_close_timeout=timedelta(minutes=60), heartbeat_timeout=HEARTBEAT_TIMEOUT,
             schedule_to_close_timeout=timedelta(hours=24), retry_policy=MODEL_RETRY,
         )
         verdict = diagnosis.verdict
@@ -192,12 +199,17 @@ class TriageWorkflow:
 
         if opts.sandbox and citations.ok and verdict.category in REPRODUCIBLE:
             self._move(step="reproduce")
-            repro: Reproduction = await workflow.execute_activity(
-                "reproduce", ReproduceRequest(capture=capture), result_type=Reproduction,
-                start_to_close_timeout=timedelta(minutes=30), heartbeat_timeout=HEARTBEAT_TIMEOUT,
-                retry_policy=LOCAL_RETRY,
-            )
-            self._move(reproduction=repro)
+            # Optional, and nothing below reads it: a sandbox that fails leaves
+            # its failure on the state, and the verified diagnosis carries on.
+            try:
+                repro: Reproduction = await workflow.execute_activity(
+                    "reproduce", ReproduceRequest(capture=capture), result_type=Reproduction,
+                    start_to_close_timeout=timedelta(minutes=30),
+                    heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=LOCAL_RETRY,
+                )
+                self._move(reproduction=repro)
+            except ActivityError as err:
+                self._move(failure=_failure(err))
 
         judged = _Judged(citations.ok, citations.checks, diagnosis.route, diagnosis.route_reason)
         pulls: list[int] = []

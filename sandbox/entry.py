@@ -25,6 +25,18 @@ TIMEOUT = 840
 OUTPUT_CHARS = 60_000
 
 
+def clip(output: str) -> str:
+    """The tail of the output, with the script's own `::ci-triage::` markers
+    kept in front. setup-ok is printed before the command runs, so a command
+    that prints more than the tail holds would otherwise read as a setup
+    failure."""
+    if len(output) <= OUTPUT_CHARS:
+        return output
+    markers = [ln for ln in output[:-OUTPUT_CHARS].splitlines()
+               if ln.startswith("::ci-triage::")]
+    return "\n".join([*markers, output[-OUTPUT_CHARS:]])
+
+
 def token() -> str:
     req = urllib.request.Request(
         "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
@@ -57,11 +69,11 @@ def main() -> int:
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               errors="replace", timeout=TIMEOUT)
         result = {"exit_code": proc.returncode, "timed_out": False,
-                  "output": proc.stdout[-OUTPUT_CHARS:]}
+                  "output": clip(proc.stdout)}
     except subprocess.TimeoutExpired as exc:
         out = exc.output if isinstance(exc.output, str) else (exc.output or b"").decode(
             errors="replace")
-        result = {"exit_code": None, "timed_out": True, "output": out[-OUTPUT_CHARS:]}
+        result = {"exit_code": None, "timed_out": True, "output": clip(out)}
     upload(result)
     return 0
 
