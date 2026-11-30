@@ -1,0 +1,75 @@
+name: Deploy
+
+# Runs only after CI has passed on main. Authenticates to GCP with GitHub's
+# OIDC token: there is no service account key in this repository's secrets,
+# and the deployer identity can only be assumed from main (see
+# infra/terraform/github_oidc.tf).
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write   # mint the OIDC token; nothing else
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  REGION: ${{ vars.GCP_REGION }}
+  REGISTRY: ${{ vars.GCP_REGISTRY }}   # terraform output image_registry
+  TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  # `branches: [main]` above matches the head branch's *name*, which a fork PR
+  # can also call main. So the run must also be a push, to this repository.
+  deploy:
+    if: >-
+      vars.GCP_DEPLOYER_SA != '' &&
+      (github.event_name == 'workflow_dispatch' || (
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build and push images
+        run: |
+          gcloud auth configure-docker "${REGISTRY%%/*}" --quiet
+          for image in app:. sandbox:sandbox temporal:infra/temporal; do
+            name=${image%%:*}; context=${image#*:}
+            docker build -t "$REGISTRY/$name:$TAG" -t "$REGISTRY/$name:latest" "$context"
+            docker push --all-tags "$REGISTRY/$name"
+          done
+
+      # The worker goes first: a new intake must never start workflows that
+      # only a newer worker knows how to run. In the managed shape the worker
+      # is a Cloud Run service and is rolled here. In the free shape it runs on
+      # the Temporal VM, which pulls `:latest` every five minutes on its own
+      # (CI has no access to the VM), so the intake waits that long.
+      - name: Roll out
+        env:
+          SHAPE: ${{ vars.CI_TRIAGE_SHAPE || 'free' }}
+        run: |
+          gcloud run jobs update ci-triage-sandbox --region "$REGION" --image "$REGISTRY/sandbox:$TAG"
+          if [ "$SHAPE" = managed ]; then
+            gcloud run services update ci-triage-worker --region "$REGION" --image "$REGISTRY/app:$TAG"
+          else
+            sleep 360
+          fi
+          gcloud run services update ci-triage-api --region "$REGION" --image "$REGISTRY/app:$TAG"

@@ -1,0 +1,49 @@
+#cloud-config
+# Rendered by temporal.tf. Container-Optimized OS has docker, curl and base64,
+# and no package manager, so the secret is read with the metadata server's
+# token and the Secret Manager REST API.
+
+write_files:
+  - path: /etc/systemd/system/temporal.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Temporal server
+      Wants=network-online.target docker.service
+      After=network-online.target docker.service
+
+      [Service]
+      Restart=always
+      RestartSec=5
+      ExecStartPre=/bin/bash /var/lib/temporal-env.sh
+      ExecStartPre=-/usr/bin/docker rm -f temporal
+      ExecStart=/usr/bin/docker run --rm --name temporal --network host \
+        --env-file /run/temporal.env \
+        -e DB=postgres12 -e DB_PORT=5432 \
+        -e POSTGRES_SEEDS=${db_host} -e POSTGRES_USER=${db_user} \
+        -e DBNAME=temporal -e VISIBILITY_DBNAME=temporal_visibility \
+        -e SQL_TLS_ENABLED=true -e SQL_HOST_VERIFICATION=false \
+        -e BIND_ON_IP=0.0.0.0 -e TEMPORAL_BROADCAST_ADDRESS=${address} \
+        -e DEFAULT_NAMESPACE=default -e DEFAULT_NAMESPACE_RETENTION=30d \
+        ${image}
+      ExecStop=/usr/bin/docker stop temporal
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /var/lib/temporal-env.sh
+    permissions: "0700"
+    content: |
+      set -euo pipefail
+      token=$(curl -sf -H 'Metadata-Flavor: Google' \
+        'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token' \
+        | sed -E 's/.*"access_token":"([^"]+)".*/\1/')
+      data=$(curl -sf -H "Authorization: Bearer $token" \
+        "https://secretmanager.googleapis.com/v1/${secret_path}:access" \
+        | sed -nE 's/.*"data": *"([^"]+)".*/\1/p')
+      umask 077
+      printf 'POSTGRES_PWD=%s\n' "$(printf '%s' "$data" | base64 -d)" > /run/temporal.env
+
+runcmd:
+  - systemctl daemon-reload
+  - systemctl enable --now temporal.service

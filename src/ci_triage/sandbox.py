@@ -267,7 +267,12 @@ def make_sandbox(backend: str, *, image: str | None = None) -> Sandbox:
         return DockerSandbox(image=image) if image else DockerSandbox()
     if backend == "local":
         return LocalSandbox()
-    raise ValueError(f"unknown sandbox backend {backend!r}: use 'docker' or 'local'")
+    if backend == "cloudrun":
+        # A Cloud Run Job execution per reproduction (infra/terraform/sandbox.tf).
+        from ci_triage.cloudrun_sandbox import CloudRunJobSandbox
+
+        return CloudRunJobSandbox.from_env()
+    raise ValueError(f"unknown sandbox backend {backend!r}: use 'docker', 'cloudrun' or 'local'")
 
 
 # --------------------------------------------------------------------------

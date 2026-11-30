@@ -146,6 +146,41 @@ so that class will not get an accuracy number worth reading from this corpus.
 Every figure below is citation verification. It needs no labels and covers every
 fixture a model has answered.
 
+### Rebuild in progress: Temporal, typed failures, a regression gate, GCP
+
+The service is being rebuilt on production tooling, with each change measured
+against a baseline taken first:
+
+- **Failure tests** ([`chaos/`](chaos/), [`reports/chaos/`](reports/chaos/)):
+  the real service against a fake GitHub and a fake model, then killed,
+  flooded and cut off. The baseline found three ways to lose or stall a run:
+  a delivery during a restart is lost, a model that is unreachable for 30 s
+  fails the run for good, and a 429 parks it for 30 minutes whatever
+  `retry-after` says.
+- **Typed failures** ([`failures.py`](src/ci_triage/failures.py)): one
+  `classify()` turns any exception into a `FailureKind`, and retry decisions
+  read only that. On its own it closed two of the three: an unreachable model
+  is now waited out, and a 429 is retried 0.5 s after the quota returns
+  instead of 30 minutes later.
+- **Temporal** ([TEMPORAL.md](TEMPORAL.md)): one workflow per failed run
+  (capture → diagnose → verify citations → reproduce → human review → post),
+  replacing the SQLite queue. All eight failure scenarios hold: a delivery
+  during a restart is kept, a model outage ends 11–23 s after the provider
+  recovers instead of ~4.5 minutes, 30 runs at once finish in 10.5 s instead
+  of 33. Crash detection got slower (33 s against 10 s). What it gained, and
+  what determinism cost.
+- **Design** ([docs/system-design.md](docs/system-design.md),
+  [ADRs](docs/adr/README.md), [failure log](docs/failure-log.md)).
+- **Regression gate** ([`gate.py`](src/ci_triage/gate.py)): CI scores the
+  corpus and fails when the citation rate drops by more than noise can
+  explain. Traces go to Langfuse or any OTLP backend.
+- **Deployment** ([infra/](infra/README.md)): Terraform for GCP in two
+  shapes. The default fits GCP's free tier (~$3–5 a month): Temporal and the
+  worker on one e2-micro VM, the webhook intake on Cloud Run. The managed shape
+  (~$85) adds Cloud SQL and a Cloud Run worker. Both have Secret Manager, a
+  sandbox Cloud Run Job with its own locked-down identity, budget alerts, and
+  keyless deploys from GitHub Actions over OIDC.
+
 ## The idea it is built around
 
 A model can write a fluent, confident, wrong verdict. It cannot fake a quote at

@@ -59,3 +59,11 @@ dist/
 
 # macos
 .DS_Store
+
+# Terraform: the provider cache and any local state or variable files. State
+# lives in a bucket (infra/terraform/versions.tf); the lock file is tracked.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example

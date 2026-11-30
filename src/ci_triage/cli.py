@@ -671,6 +671,10 @@ def backfill(
 def serve(
     host: str = typer.Option("127.0.0.1", help="Interface to bind; 0.0.0.0 to expose it"),
     port: int = typer.Option(8000, help="Port to listen on"),
+    engine: str = typer.Option(
+        "sqlite", help="sqlite: queue and worker in this process. temporal: start a workflow "
+        "per run on TEMPORAL_ADDRESS, for `ci-triage worker` to run."
+    ),
 ) -> None:
     """Run the webhook service: triage failed runs as GitHub reports them.
 
@@ -692,9 +696,17 @@ def serve(
 
     from ci_triage.service import Settings, create_app
 
+    if engine not in {"sqlite", "temporal"}:
+        console.print(f"[red]--engine must be sqlite or temporal, not {engine!r}[/red]")
+        raise typer.Exit(1)
     try:
         settings = Settings.from_env()
-        application = create_app(settings)
+        if engine == "temporal":
+            from ci_triage.temporal.intake import create_app as create_temporal_app
+
+            application = create_temporal_app(settings)
+        else:
+            application = create_app(settings)
     except RuntimeError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None
@@ -703,6 +715,86 @@ def serve(
     mode = "[green]posting comments[/green]" if settings.post_comments else "[yellow]dry run[/yellow]"
     console.print(f"serving on http://{host}:{port} — {mode}; runs recorded in {settings.db_path}")
     uvicorn.run(application, host=host, port=port)
+
+
+@app.command()
+def worker(
+    health_port: int | None = typer.Option(
+        None, help="Answer GET /healthz on this port, for a platform that probes one (Cloud Run)"
+    ),
+) -> None:
+    """Run a Temporal worker: the triage workflow and its activities.
+
+    Polls TEMPORAL_ADDRESS (localhost:7233 by default) for work started by
+    `ci-triage serve --engine temporal`. Run as many as the model quota allows;
+    each one runs up to CI_TRIAGE_CONCURRENCY triages at once.
+    """
+    load_dotenv(".env.local")
+    load_dotenv(".env")
+    os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
+
+    import logging
+
+    from ci_triage.service import Settings
+    from ci_triage.temporal.worker import main as run_worker
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    if health_port is not None:
+        _serve_health(health_port)
+    try:
+        run_worker(Settings.from_env(webhook=False))
+    except RuntimeError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+
+
+def _serve_health(port: int) -> None:
+    """A thread answering 200 on every GET: the process is up. Whether it is
+    polling is Temporal's to report (the worker shows on the task queue)."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Ok(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("0.0.0.0", port), Ok)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+@app.command()
+def gate(
+    report: Path = typer.Argument(..., help="An eval report, from `ci-triage eval --json`"),
+    model: str | None = typer.Option(None, help="Model whose baseline to judge against; "
+                                     "the report's own by default"),
+    baseline: Path = typer.Option(Path("regression/baseline.json"), help="Committed baselines"),
+) -> None:
+    """Fail when an eval report shows citations got significantly worse.
+
+    Exit 1 on failure, with the reasons. See src/ci_triage/gate.py for what
+    counts: a citation rate significantly below the baseline, any auto-post
+    resting on an invented quote, or a sweep too small to judge.
+    """
+    import json
+
+    from ci_triage.gate import judge, load_baseline
+
+    data = json.loads(report.read_text())
+    chosen = model or data.get("model")
+    try:
+        base = load_baseline(baseline, model=chosen)
+    except KeyError as exc:
+        console.print(f"[red]{exc.args[0]}[/red]")
+        raise typer.Exit(1) from None
+    result = judge(data, base)
+    print(result.render())
+    if not result.passed:
+        raise typer.Exit(1)
 
 
 @app.command()

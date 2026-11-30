@@ -169,10 +169,69 @@ def enable_tracing() -> bool:
     """
     import logfire
 
+    global _TRACING
+    if _TRACING is not None:
+        return _TRACING
     token = os.environ.get("LOGFIRE_TOKEN")
-    logfire.configure(send_to_logfire=bool(token), token=token, service_name="ci-triage")
+    exporters = otlp_span_processors()
+    logfire.configure(
+        send_to_logfire=bool(token),
+        token=token,
+        service_name="ci-triage",
+        additional_span_processors=exporters,
+        console=False,
+    )
     logfire.instrument_pydantic_ai()
-    return bool(token)
+    _TRACING = bool(token) or bool(exporters)
+    return _TRACING
+
+
+_TRACING: bool | None = None
+
+
+def tracing_configured() -> bool:
+    """Whether any trace backend has credentials in the environment."""
+    return bool(
+        os.environ.get("LOGFIRE_TOKEN")
+        or (os.environ.get("LANGFUSE_PUBLIC_KEY") and os.environ.get("LANGFUSE_SECRET_KEY"))
+        or os.environ.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+        or os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
+    )
+
+
+def otlp_span_processors() -> list:
+    """OpenTelemetry exporters for backends other than Logfire.
+
+    The spans are the same either way: pydantic-ai's instrumentation follows
+    the OpenTelemetry GenAI conventions (model, tokens, tool calls, messages),
+    and the Temporal interceptor (`temporal/worker.py`) wraps them in one trace
+    per workflow, so a triage reads as capture → diagnose → verify → post with
+    the model's turns nested under diagnose.
+
+    * **Langfuse**, from `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`
+      (and `LANGFUSE_HOST`, cloud.langfuse.com by default): its OTLP endpoint
+      takes HTTP basic auth with the key pair.
+    * **Anything else that speaks OTLP** (LangWatch, Honeycomb, a collector),
+      from the standard `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and
+      `OTEL_EXPORTER_OTLP_HEADERS`. Logfire reads those itself and adds the
+      exporter, so nothing is added here for them; adding one would send every
+      span twice.
+    """
+    import base64
+
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+    processors = []
+    public, secret = os.environ.get("LANGFUSE_PUBLIC_KEY"), os.environ.get("LANGFUSE_SECRET_KEY")
+    if public and secret:
+        host = os.environ.get("LANGFUSE_HOST", "https://cloud.langfuse.com").rstrip("/")
+        auth = base64.b64encode(f"{public}:{secret}".encode()).decode()
+        processors.append(BatchSpanProcessor(OTLPSpanExporter(
+            endpoint=f"{host}/api/public/otel/v1/traces",
+            headers={"Authorization": f"Basic {auth}"},
+        )))
+    return processors
 
 
 #: Retries before a run is abandoned. Generous on purpose, and load-bearing now
@@ -616,7 +675,9 @@ def check_evidence(ctx: TriageContext, verdict: Verdict) -> tuple[EvidenceCheck,
 
 
 #: Where answered verdicts are kept. Gitignored: it is a cache, not a result.
-CACHE_DIR = Path(".triage-cache")
+#: `CI_TRIAGE_CACHE` moves it, which is how a deployed worker keeps it on a
+#: bucket shared by every instance rather than on a disk that dies with one.
+CACHE_DIR = Path(os.environ.get("CI_TRIAGE_CACHE") or ".triage-cache")
 
 
 def _cache_key(ctx: TriageContext, model: str) -> str:

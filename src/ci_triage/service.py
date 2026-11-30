@@ -64,6 +64,7 @@ from ci_triage.delegate import (
     render_brief,
     worth_a_look,
 )
+from ci_triage.failures import FailureKind, classify
 from ci_triage.github import (
     AppAuth,
     GitHubClient,
@@ -100,8 +101,6 @@ QUOTA_BACKOFF = timedelta(minutes=30)
 #: How long a run waits after the provider said it is overloaded or down. A
 #: 503 "high demand" passes in minutes; failing the run for it loses the run.
 OUTAGE_BACKOFF = timedelta(minutes=5)
-#: Provider answers that mean "not now", not "not this request".
-_OUTAGE_STATUS = frozenset({500, 502, 503, 504, 529})
 MAX_ATTEMPTS = 6
 
 
@@ -142,9 +141,11 @@ class Settings:
     proposal_deadline: timedelta = timedelta(hours=24)
 
     @classmethod
-    def from_env(cls) -> Settings:
+    def from_env(cls, *, webhook: bool = True) -> Settings:
+        """`webhook=False` for a process that never receives one (the Temporal
+        worker), which then needs no webhook secret."""
         secret = os.environ.get("GITHUB_WEBHOOK_SECRET", "")
-        if not secret:
+        if webhook and not secret:
             # An unsigned endpoint lets anyone on the internet queue a triage,
             # which spends model quota and posts comments. Refuse to start.
             raise RuntimeError("GITHUB_WEBHOOK_SECRET is not set")
@@ -163,7 +164,7 @@ class Settings:
             github_token=os.environ.get("GITHUB_TOKEN") or None,
             app_id=os.environ.get("GITHUB_APP_ID") or None,
             app_private_key=key,
-            trace=bool(os.environ.get("LOGFIRE_TOKEN")),
+            trace=_tracing_configured(),
             review_token=os.environ.get("CI_TRIAGE_REVIEW_TOKEN") or None,
             sandbox=os.environ.get("CI_TRIAGE_SANDBOX") or None,
             sandbox_image=os.environ.get("CI_TRIAGE_SANDBOX_IMAGE") or None,
@@ -173,6 +174,12 @@ class Settings:
                 minutes=int(os.environ.get("CI_TRIAGE_DELEGATE_DEADLINE_MINUTES") or 120)
             ),
         )
+
+
+def _tracing_configured() -> bool:
+    from ci_triage.agent import tracing_configured
+
+    return tracing_configured()
 
 
 def verify_signature(secret: str, body: bytes, header: str | None) -> bool:
@@ -467,40 +474,37 @@ class GitHubPipeline:
 # --------------------------------------------------------------------------
 
 
-def _quota_exhausted(exc: BaseException) -> bool:
-    from pydantic_ai.exceptions import ModelHTTPError
-
-    return isinstance(exc, ModelHTTPError) and exc.status_code == 429
-
-
-def _provider_outage(exc: BaseException) -> bool:
-    from pydantic_ai.exceptions import ModelHTTPError
-
-    return isinstance(exc, ModelHTTPError) and exc.status_code in _OUTAGE_STATUS
-
-
 def _until(reset: datetime) -> timedelta:
     """How long to wait for a GitHub rate limit to reset, with a little slack."""
     return max(reset - datetime.now(UTC), timedelta(0)) + timedelta(seconds=5)
 
 
+#: How long a retryable failure waits when its source gave no hint.
+_DEFAULT_WAIT = {
+    FailureKind.QUOTA: QUOTA_BACKOFF,
+    FailureKind.PROVIDER_DOWN: OUTAGE_BACKOFF,
+    FailureKind.GITHUB_DOWN: OUTAGE_BACKOFF,
+}
+
+
 def _wait_out(record: RunRecord, exc: BaseException, store: Store) -> Status | None:
-    """Defer a run that ran into a limit which resets. None when `exc` is not one."""
+    """Defer a run whose failure a later attempt can get past. None when it
+    cannot be, or the run has used its attempts.
+
+    The decision is `classify`'s, not this function's: a quota or a provider
+    that is down (an HTTP 5xx *or* no answer at all) waits for as long as the
+    provider said, or a default when it said nothing; a 413, a bad key or a bug
+    fails at once.
+    """
     if record.attempts >= MAX_ATTEMPTS:
         return None
-    if isinstance(exc, RateLimited):
-        log.warning("run %s: GitHub rate limit, retrying at %s", record.id, exc.reset)
-        store.defer(record.id, _until(exc.reset), f"GitHub rate limit: {exc}")
-        return Status.QUEUED
-    if _quota_exhausted(exc):
-        log.warning("run %s: model quota exhausted, retrying in %s", record.id, QUOTA_BACKOFF)
-        store.defer(record.id, QUOTA_BACKOFF, f"model quota exhausted: {exc}")
-        return Status.QUEUED
-    if _provider_outage(exc):
-        log.warning("run %s: model provider unavailable, retrying in %s", record.id, OUTAGE_BACKOFF)
-        store.defer(record.id, OUTAGE_BACKOFF, f"model provider unavailable: {exc}")
-        return Status.QUEUED
-    return None
+    failure = classify(exc)
+    if not failure.retryable:
+        return None
+    wait = failure.retry_after or _DEFAULT_WAIT.get(failure.kind, OUTAGE_BACKOFF)
+    log.warning("run %s: %s; retrying in %s", record.id, failure.kind.value, wait)
+    store.defer(record.id, wait, str(failure))
+    return Status.QUEUED
 
 
 def process(record: RunRecord, store: Store, pipeline: Pipeline, settings: Settings) -> Status:

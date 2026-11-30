@@ -1,0 +1,9 @@
+[
+  {
+    "model": "groq:openai/gpt-oss-120b",
+    "cited": 48,
+    "verified": 44,
+    "min_answered": 28,
+    "source": "reports/eval-gpt-oss-120b.json: free-tier sweep of 2026-11-14, 28 of 31 fixtures answered before the daily 429"
+  }
+]

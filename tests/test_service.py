@@ -272,7 +272,35 @@ def test_a_provider_outage_defers_rather_than_fails(make, status):
     worker.drain()
     record = store.get(rid)
     assert record.status is Status.QUEUED
-    assert "provider unavailable" in record.error
+    assert "provider_down" in record.error
+
+
+def test_an_unreachable_provider_defers_rather_than_fails(make):
+    """A connection refused has no status code. It used to fail the run for
+    good (reports/chaos: model-unreachable); it is an outage like a 503."""
+    from pydantic_ai.exceptions import ModelAPIError
+
+    client, store, worker = make(FakePipeline(ModelAPIError("m", "Connection error.")))
+    rid = _post(client, _payload()).json()["queued"]
+    worker.drain()
+    record = store.get(rid)
+    assert record.status is Status.QUEUED
+    assert "provider_down" in record.error
+
+
+def test_a_quota_waits_for_the_providers_retry_after_not_half_an_hour(make):
+    from datetime import UTC, datetime
+
+    from pydantic_ai.exceptions import ModelHTTPError
+
+    quota = ModelHTTPError(429, "m", {"error": "TPM"}, headers={"retry-after": "20"})
+    client, store, worker = make(FakePipeline(quota))
+    rid = _post(client, _payload()).json()["queued"]
+    worker.drain()
+    record = store.get(rid)
+    wait = datetime.fromisoformat(record.not_before) - datetime.now(UTC)
+    assert record.status is Status.QUEUED
+    assert 0 < wait.total_seconds() <= 21
 
 
 def test_a_bad_request_still_fails(make):

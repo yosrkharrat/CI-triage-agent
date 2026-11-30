@@ -1,0 +1,128 @@
+[
+  {
+    "scenario": "duplicate-webhooks",
+    "question": "Does a run reported 25 times get triaged and posted once?",
+    "expected": "1 comment, 2 model requests",
+    "observed": {
+      "deliveries": 25,
+      "accepted_http": 25,
+      "comments": 1,
+      "model_requests": 2,
+      "status": "posted"
+    },
+    "verdict": "held",
+    "notes": [],
+    "seconds": 4.0
+  },
+  {
+    "scenario": "kill-mid-triage",
+    "question": "Does a worker killed mid-triage lose the run, or post twice?",
+    "expected": "1 comment; the run finishes after restart",
+    "observed": {
+      "comments": 1,
+      "model_requests": 3,
+      "wasted_requests": 1,
+      "seconds_kill_to_comment": 9.9,
+      "status": "posted"
+    },
+    "verdict": "held",
+    "notes": [
+      "1 model request(s) paid twice: the triage starts again from scratch after a crash."
+    ],
+    "seconds": 11.7
+  },
+  {
+    "scenario": "kill-after-comment",
+    "question": "A crash between GitHub storing the comment and the service recording it: is a second comment posted?",
+    "expected": "1 comment, edited in place on retry",
+    "observed": {
+      "comments": 1,
+      "edits_of_the_one_comment": 1,
+      "model_requests_after_restart": 0,
+      "status": "posted"
+    },
+    "verdict": "held",
+    "notes": [],
+    "seconds": 6.3
+  },
+  {
+    "scenario": "webhook-while-down",
+    "question": "Is a failed run reported during a restart lost?",
+    "expected": "the run is still triaged once the service is back",
+    "observed": {
+      "delivery_response": "ConnectError",
+      "comments": 0,
+      "status": null
+    },
+    "verdict": "broke",
+    "notes": [
+      "GitHub does not retry a failed delivery on its own. The run is lost until a person redelivers it from the App's settings."
+    ],
+    "seconds": 31.1
+  },
+  {
+    "scenario": "model-unreachable",
+    "question": "If the provider cannot be reached for 30 s, is the run lost?",
+    "expected": "the run is retried and triaged once the provider is back",
+    "observed": {
+      "outage_seconds": 30.0,
+      "comments": 0,
+      "seconds_from_recovery_to_comment": null,
+      "status": "failed"
+    },
+    "verdict": "broke",
+    "notes": [
+      "A connection error is not an HTTP status, so it is not recognised as an outage: the run is failed for good after 30 seconds of network trouble."
+    ],
+    "seconds": 451.8
+  },
+  {
+    "scenario": "model-quota-429",
+    "question": "With quota back after 20 s, is the run triaged within 2 min?",
+    "expected": "triaged within 2 minutes",
+    "observed": {
+      "comments": 0,
+      "status": "queued",
+      "refused_requests": 3
+    },
+    "verdict": "broke",
+    "notes": [
+      "Not a failure as such: a 429 parks the run for 30 minutes whatever the provider's retry-after says, so a quota back after 20 s still costs the run half an hour."
+    ],
+    "seconds": 120.6
+  },
+  {
+    "scenario": "model-outage-503",
+    "question": "After a minute of 503s, how long until the run is triaged?",
+    "expected": "triaged soon after the provider recovers",
+    "observed": {
+      "outage_seconds": 60.0,
+      "refused_requests": 3,
+      "comments": 1,
+      "seconds_from_recovery_to_comment": 242.9,
+      "status": "posted"
+    },
+    "verdict": "held",
+    "notes": [],
+    "seconds": 303.4
+  },
+  {
+    "scenario": "burst-30",
+    "question": "Thirty runs at once: all triaged once, and how fast?",
+    "expected": "30 comments, none doubled",
+    "observed": {
+      "runs": 30,
+      "model_delay_seconds": 0.5,
+      "commented": 30,
+      "double_commented": 0,
+      "model_requests": 60,
+      "latency_p50": 17.2,
+      "latency_p95": 30.9,
+      "latency_max": 33.1,
+      "makespan_seconds": 33.4
+    },
+    "verdict": "held",
+    "notes": [],
+    "seconds": 37.0
+  }
+]

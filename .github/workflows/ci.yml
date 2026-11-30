@@ -27,10 +27,114 @@ jobs:
       - name: Type check
         run: uv run mypy
 
+      # The Temporal dev server, for the workflow tests in test_temporal.py.
+      # Pinned, and checked against a hash recorded here rather than one
+      # fetched from the same release it is meant to vouch for.
+      - name: Install the Temporal CLI
+        env:
+          VERSION: 1.10.1
+          SHA256: 4c1500e2ce2d4de136e5fe8852d9b7f82eb62f19b6b383b3e0c040519a9d20b1
+        run: |
+          archive="temporal_cli_${VERSION}_linux_amd64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/temporalio/cli/releases/download/v${VERSION}/${archive}"
+          echo "${SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/temporal"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/temporal" temporal
+          echo "TEMPORAL_CLI=$RUNNER_TEMP/temporal/temporal" >> "$GITHUB_ENV"
+
       # Only one captured run is in git; tests that need the rest of the
       # corpus skip themselves. None of them call a model or GitHub.
       - name: Test
         run: uv run pytest -q -rs
+
+  # The infrastructure is checked on every change, without credentials: format,
+  # provider schemas and references. `plan` needs a project and comes later.
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.2
+
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+
+  # The regression gate: score the corpus and fail if citations got worse
+  # (src/ci_triage/gate.py). Verdicts are cached under a hash of everything the
+  # model sees, and the cache is restored here, so a PR that leaves the prompt,
+  # the log reduction and the model alone costs nothing; one that changes them
+  # pays for exactly the fixtures it changed. Skipped until the corpus bucket
+  # and a model key are configured, and on fork PRs, which get neither.
+  regression-gate:
+    if: >-
+      vars.CI_TRIAGE_CORPUS_BUCKET != '' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # read the corpus bucket via OIDC; no key in secrets
+    env:
+      GATE_MODEL: ${{ vars.CI_TRIAGE_GATE_MODEL || 'groq:openai/gpt-oss-120b' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - run: uv sync --locked
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Fetch the corpus
+        run: gcloud storage cat "gs://${{ vars.CI_TRIAGE_CORPUS_BUCKET }}/corpus.tar.gz" | tar xz
+
+      # Keyed on the commit so every run saves what it paid for; restored from
+      # the newest entry of any earlier commit. Saved below even when the gate
+      # fails: a sweep cut short by a quota resumes from there instead of
+      # paying for the same fixtures again.
+      - uses: actions/cache/restore@v4
+        with:
+          path: .triage-cache
+          key: triage-cache-${{ github.sha }}
+          restore-keys: triage-cache-
+
+      # A key of its own (GATE_*) keeps a cold-cache sweep from spending the
+      # live service's daily quota; without one, the repo's GROQ_API_KEY is used.
+      - name: Score the corpus
+        env:
+          GROQ_API_KEY: ${{ secrets.GATE_GROQ_API_KEY || secrets.GROQ_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.GATE_ANTHROPIC_API_KEY }}
+        # Exit code 2 means the sweep stopped early; the gate judges that.
+        run: uv run ci-triage eval --model "$GATE_MODEL" --json gate-report.json || test $? -eq 2
+
+      - name: Gate
+        shell: bash   # -o pipefail: the gate's exit code, not tee's
+        run: uv run ci-triage gate gate-report.json --model "$GATE_MODEL" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .triage-cache
+          key: triage-cache-${{ github.sha }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-report
+          path: gate-report.json
 
   dashboard:
     runs-on: ubuntu-latest
