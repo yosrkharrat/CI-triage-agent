@@ -3,7 +3,7 @@
 ci-triage reads a failed GitHub Actions run, decides why it is red, and cites
 the log lines that prove it. Every citation is checked against the real log,
 and a verdict resting on a quote the log does not contain is never posted.
-v2 runs that pipeline as one Temporal workflow per failed run, on GCP, with
+v2 runs that pipeline as one Temporal workflow per failed run, on Azure, with
 typed contracts between every step. This document describes the system as
 built; the decisions behind it are in [adr/](adr/README.md), and what
 Temporal changed, measured, is in [TEMPORAL.md](../TEMPORAL.md).
@@ -11,33 +11,36 @@ Temporal changed, measured, is in [TEMPORAL.md](../TEMPORAL.md).
 ## Components
 
 ```
-                 GitHub ──workflow_run webhook──▶ ┌─────────────┐
-                                                  │ intake (API)│  verify HMAC, start workflow
-   reviewer ──approve/reject (bearer token)─────▶ │ Cloud Run   │  update / query
-                                                  └──────┬──────┘
-                                                         │ gRPC
-                                                  ┌──────▼──────┐      ┌──────────────┐
-                                                  │  Temporal   │─────▶│  Cloud SQL   │
-                                                  │  server, VM │      │  Postgres 16 │
-                                                  └──────▲──────┘      └──────────────┘
-                                                         │ long-poll
-   model provider ◀──── diagnose ─────────────── ┌───────┴──────┐ ───▶ GCS: captures, verdict cache
-   GitHub API     ◀──── capture, find PR, post ── │    worker    │
-                                                  │  Cloud Run   │ ───▶ Cloud Run Job: sandbox
-                                                  └──────────────┘        (role-less, no VPC)
+                 GitHub ──workflow_run webhook──▶ ┌────────────────┐
+                                                  │  intake (API)  │  verify HMAC, start workflow
+   reviewer ──approve/reject (bearer token)─────▶ │ Container App  │  update / query
+                                                  └───────┬────────┘
+                                                          │ gRPC 7233, private IP
+                                       ┌──────────────────▼──────────────────┐
+                                       │ VM (B2ats v2)                       │
+                                       │   Temporal dev server, SQLite on a  │
+                                       │   data disk (nightly backup → Blob) │
+   model provider ◀──── diagnose ───── │   worker ──long-poll──▶ Temporal    │
+   GitHub API     ◀──── capture, post ─│   captures, verdict cache on disk   │
+                                       └──────────────────┬──────────────────┘
+                                                          │ start execution (ARM)
+                                                  ┌───────▼────────┐
+                                                  │ Container Apps │  no VNet, no identity;
+                                                  │ Job: sandbox   │  result → one blob via SAS
+                                                  └────────────────┘
 ```
 
-Two shapes deploy this ([ADR 0010](adr/0010-free-tier-default.md)). The
-default, `free`, puts Temporal (the dev server, SQLite on disk) and the worker
-together on one e2-micro VM, inside GCP's always-free allowances. `managed`,
-drawn above, splits them: Temporal on Cloud SQL, the worker on Cloud Run.
+Azure for Students, about $4 a month ([ADR 0011](adr/0011-azure-for-students.md),
+[infra/azure/](../infra/azure/README.md)). Temporal (the dev server, SQLite on
+disk) and the worker share one VM with free monthly hours; the intake scales
+to zero on Container Apps.
 
 | component | runs | holds | reaches |
 | --- | --- | --- | --- |
 | intake | `ci-triage serve --engine temporal` | nothing; it can restart or scale freely | Temporal |
-| worker | `ci-triage worker` | GitHub App key, model key | Temporal, GitHub, model, GCS, sandbox job |
-| Temporal | `temporalio/auto-setup` on a VM | every run's state, as workflow histories | Cloud SQL |
-| sandbox | Cloud Run Job, one execution per reproduction | nothing | the internet; one results bucket (create only) |
+| worker | `ci-triage worker` | GitHub App key, model key | Temporal, GitHub, model, the sandbox job, two blob containers |
+| Temporal | the Temporal CLI's dev server, on the VM | every run's state, as workflow histories, in SQLite | its data disk |
+| sandbox | Container Apps Job, one execution per reproduction | nothing; no identity | the internet; one blob, through a create-only SAS |
 | dashboard | Next.js (`dashboard/`) | the review token, server side | the intake |
 
 ## A run, end to end
@@ -115,19 +118,19 @@ as an `ApplicationError` whose type is that kind.
 - **Inbound.** The intake is public because GitHub must reach it; every
   webhook is authenticated by its HMAC, review endpoints and `/runs` by a
   bearer token once one is configured.
-- **Identities.** One service account per component, each with only what its
-  process uses (`infra/terraform/`). Each secret is readable by one service
-  account. No secret value is in Terraform.
-- **Untrusted code** runs only in the sandbox job: no VPC route, a 15-minute
-  limit, and an identity whose only permission is to create one object. The
-  metadata server is reachable from it (Cloud Run cannot block it), so its
-  token is made worthless rather than unobtainable. Egress allowlisting is
-  not built yet (ADR 0007).
+- **Identities.** One managed identity per component, each with only what its
+  process uses (`infra/azure/`). Each secret is readable by one identity. No
+  secret value we set is in Terraform; storage shared keys are off.
+- **Untrusted code** runs only in the sandbox job: its environment is in no
+  VNet, it has a 15-minute limit, and it has no managed identity, so there is
+  no token to mint. The only credential it holds is a SAS for one blob,
+  create-only, minted per run. Egress allowlisting is not built yet.
 - **Prompt injection.** Log quotes reach the PR comment and the Claude fix
   brief fenced and labelled as data. A citation must still match the log
   byte for byte, so injected text cannot make up evidence.
-- **CI to cloud.** OIDC federation only; deploys only from main after CI
-  passes (ADR 0009).
+- **CI to cloud.** Federated credentials on managed identities only; deploys
+  only from main after CI passes, enforced by the `production` environment's
+  branch rule (ADR 0011).
 
 ## Observability
 
@@ -154,4 +157,4 @@ own throughput is not a concern at this volume.
   versioning for rolling deploys.
 - Progress streaming to the dashboard from the workflow, and the review
   "edit" decision.
-- The deployed stack: Terraform is written, not applied.
+- The deployed stack: the Azure Terraform is written, not applied.

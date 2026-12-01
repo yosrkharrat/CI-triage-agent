@@ -1,6 +1,7 @@
 # 0009. CI reaches GCP through workload identity federation only
 
-Date: 2026-11-29 · Status: accepted, not yet applied
+Date: 2026-11-29 · Status: superseded by [0011](0011-azure-for-students.md):
+the same principle (no key anywhere) on Azure, through federated credentials.
 
 ## Context
 

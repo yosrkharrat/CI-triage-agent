@@ -720,7 +720,7 @@ def serve(
 @app.command()
 def worker(
     health_port: int | None = typer.Option(
-        None, help="Answer GET /healthz on this port, for a platform that probes one (Cloud Run)"
+        None, help="Answer GET /healthz on this port, for a platform that probes one"
     ),
 ) -> None:
     """Run a Temporal worker: the triage workflow and its activities.

@@ -1,7 +1,8 @@
 # 0006. GCP: Cloud Run, Cloud SQL, Temporal self-hosted on a VM
 
-Date: 2026-11-29 · Status: accepted as the `managed` shape; the default is
-now the free shape ([0010](0010-free-tier-default.md))
+Date: 2026-11-29 · Status: superseded by [0011](0011-azure-for-students.md)
+(never applied; earlier: accepted as the `managed` shape, cost model superseded
+by [0010](0010-free-tier-default.md))
 
 ## Context
 

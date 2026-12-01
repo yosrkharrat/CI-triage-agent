@@ -12,10 +12,7 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  id-token: write   # mint the OIDC token
-  packages: write   # push to ghcr.io
+permissions: {}   # each job asks for what it uses
 
 concurrency:
   group: deploy
@@ -29,15 +26,20 @@ env:
 jobs:
   # `branches: [main]` above matches the head branch's *name*, which a fork PR
   # can also call main. So the run must also be a push, to this repository.
-  deploy:
+  # Images first, with no Azure involved, so the very first deploy can push
+  # them before the infrastructure that pulls them exists.
+  images:
     if: >-
-      vars.AZURE_DEPLOYER_CLIENT_ID != '' &&
+      vars.CI_TRIAGE_IMAGE_OWNER != '' &&
       (github.event_name == 'workflow_dispatch' || (
         github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     environment: production
+    permissions:
+      contents: read
+      packages: write   # push to ghcr.io
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,6 +61,14 @@ jobs:
             docker push --all-tags "$REGISTRY/$name"
           done
 
+  roll-out:
+    needs: images
+    if: vars.AZURE_DEPLOYER_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      id-token: write   # mint the OIDC token for the deployer identity
+    steps:
       - uses: azure/login@v2
         with:
           client-id: ${{ vars.AZURE_DEPLOYER_CLIENT_ID }}

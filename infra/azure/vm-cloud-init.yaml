@@ -50,12 +50,13 @@ write_files:
     content: |
       set -euo pipefail
       token=$(/var/lib/ci-triage/token.sh https://vault.azure.net)
-      # Print a secret's value, or nothing when it has none (the Langfuse keys
-      # are optional).
+      # Print a secret's value, or nothing when it has none. The Langfuse keys
+      # are optional; an unused one holds "-", since every secret must exist
+      # for its role assignment.
       secret() {
         curl -sf -H "Authorization: Bearer $token" \
           "https://${vault}.vault.azure.net/secrets/$1?api-version=7.4" \
-          | jq -r '.value // empty' || true
+          | jq -r '.value // empty | select(. != "-")' || true
       }
       mkdir -p /run/ci-triage
       umask 077

@@ -224,7 +224,7 @@ def test_a_request_too_large_is_not_retried(env) -> None:  # type: ignore[no-unt
 
 
 def test_a_sandbox_that_fails_does_not_lose_the_diagnosis(env) -> None:  # type: ignore[no-untyped-def]
-    denied = Failure(kind=FailureKind.GITHUB_DENIED, message="403 from Cloud Run")
+    denied = Failure(kind=FailureKind.GITHUB_DENIED, message="403 from Container Apps")
     stubs = Stubs(verdict(category="regression"), reproduce_error=denied)
 
     async def go(client: Client) -> RunState:
