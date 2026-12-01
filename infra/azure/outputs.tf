@@ -26,3 +26,16 @@ output "webhook_url" {
 output "sandbox_job_id" {
   value = azurerm_container_app_job.sandbox.id
 }
+
+# Repository Actions variables (Settings → Secrets and variables → Actions →
+# Variables), named as the workflows read them.
+output "github_actions_variables" {
+  value = {
+    AZURE_TENANT_ID          = data.azurerm_client_config.current.tenant_id
+    AZURE_SUBSCRIPTION_ID    = var.subscription_id
+    AZURE_RESOURCE_GROUP     = azurerm_resource_group.main.name
+    AZURE_DEPLOYER_CLIENT_ID = azurerm_user_assigned_identity.main["deployer"].client_id
+    AZURE_GATE_CLIENT_ID     = azurerm_user_assigned_identity.main["gate"].client_id
+    CI_TRIAGE_IMAGE_OWNER    = var.image_owner
+  }
+}
