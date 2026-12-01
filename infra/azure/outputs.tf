@@ -1,0 +1,14 @@
+output "resource_group" {
+  description = "AZURE_RESOURCE_GROUP, for the GitHub Actions variables."
+  value       = azurerm_resource_group.main.name
+}
+
+output "key_vault" {
+  description = "The vault to set secret values in."
+  value       = azurerm_key_vault.main.name
+}
+
+output "storage_account" {
+  description = "CI_TRIAGE_CORPUS_ACCOUNT, for the regression gate; also holds sandbox results and backups."
+  value       = azurerm_storage_account.main.name
+}
