@@ -99,7 +99,7 @@ GitHub ──webhook──▶ Container App  api        env "ci-triage" (VNet, c
 | CI → cloud | Workload Identity Federation | **federated credentials on managed identities** (no app registration, no client secret): `deployer` trusts only the `production` environment on main; `gate` trusts this repo's push-to-main and pull_request subjects | $0 |
 | corpus for the gate | bucket | container `corpus` in the same storage account; `gate` has Blob Data Reader on it | pennies |
 | logs | Cloud Logging | one Log Analytics workspace with a **daily cap** (~0.15 GB) to stay in the free 5 GB/month; VM logs stay in journald | $0 |
-| budget | billing budget, $100 default | **subscription budget, $8**, alerts at 50/90/100%; plus the student credit's own hard stop | $0 |
+| budget | billing budget, $100 default | **subscription budget, $5** (expected spend ~$4), alerts at 50/90/100% ($2.50, $4.50, $5); plus the student credit's own hard stop | $0 |
 | Terraform state | GCS bucket | `azurerm` backend, a storage account created by hand once (as on GCP) | pennies |
 
 ### Code changes

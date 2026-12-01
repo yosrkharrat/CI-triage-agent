@@ -15,7 +15,7 @@
 - Commits are authored by Yosr only. **No `Co-Authored-By` trailer, no Claude attribution** in commits or PRs.
 - Branch: `azure-deploy`. Never commit to `main`.
 - Cost anti-goals: no NAT gateway, no Azure Container Registry, no Bastion, no Application Gateway, no private endpoints, no VM size other than `Standard_B2ats_v2` (fallback `Standard_B1s`), Log Analytics daily cap `0.15` GB.
-- Budget: `$8` a month, alerts at 50/90/100%.
+- Budget: `$5` a month (expected spend ~$4), alerts at 50/90/100% ($2.50, $4.50, $5).
 - No secret value we set appears in a `.tf` file, a plan, the state, an image or CI logs. Secret values are set by hand with `az keyvault secret set`.
 - Storage account: `shared_access_key_enabled = false`; provider `storage_use_azuread = true`; backend `use_azuread_auth = true`. Log Analytics: `local_authentication_enabled = false`.
 - `post_comments` defaults to `false`.
@@ -131,7 +131,7 @@ def test_make_sandbox_aca_reads_its_env(monkeypatch):
 
 **Interfaces:**
 - Produces (names later tasks reference): `azurerm_resource_group.main`; `azurerm_virtual_network.main` (`10.20.0.0/16`); subnets `azurerm_subnet.vm` (`10.20.1.0/24`) and `azurerm_subnet.api` (`10.20.2.0/27`, delegated to `Microsoft.App/environments`); `azurerm_network_security_group.vm`; `azurerm_storage_account.main` with containers `sandbox-results`, `corpus`, `backups`; `azurerm_key_vault.main` (RBAC mode) and `azurerm_key_vault_secret`-free secret names in `local.secrets`; user-assigned identities `azurerm_user_assigned_identity.{api,worker,deployer,gate}`; `azurerm_log_analytics_workspace.main`; `local.name = "ci-triage"`, `local.tags`.
-- Variables: `subscription_id` (string), `location` (default `"francecentral"`), `github_repository` (default `"yosrkharrat/CI-triage-agent"`), `github_app_id` (string), `model` (default `"groq:openai/gpt-oss-120b"`), `post_comments` (default `false`), `vm_size` (default `"Standard_B2ats_v2"`, validation: `B2ats_v2` or `B1s`), `monthly_budget` (default `8`), `budget_email` (string), `image_owner` (default `"yosrkharrat"`, ghcr namespace), `ssh_public_key` (string; public key only, never a generated private key, which would land in state).
+- Variables: `subscription_id` (string), `location` (default `"francecentral"`), `github_repository` (default `"yosrkharrat/CI-triage-agent"`), `github_app_id` (string), `model` (default `"groq:openai/gpt-oss-120b"`), `post_comments` (default `false`), `vm_size` (default `"Standard_B2ats_v2"`, validation: `B2ats_v2` or `B1s`), `monthly_budget` (default `5`), `budget_email` (string), `image_owner` (default `"yosrkharrat"`, ghcr namespace), `ssh_public_key` (string; public key only, never a generated private key, which would land in state).
 
 - [ ] **Step 1:** `versions.tf`: `required_version = ">= 1.9"`, `azurerm ~> 4.0`, `backend "azurerm" { use_azuread_auth = true; key = "ci-triage.tfstate" }` (account/container via `-backend-config`), provider `features {}`, `subscription_id = var.subscription_id`, `storage_use_azuread = true`.
 - [ ] **Step 2:** `network.tf`: VNet, two subnets, NSG on `vm` subnet: allow TCP 7233 from `10.20.2.0/27` (priority 100); deny all other inbound (priority 4000, source `*`); public IP `azurerm_public_ip.vm` (Standard, Static) — egress only.
