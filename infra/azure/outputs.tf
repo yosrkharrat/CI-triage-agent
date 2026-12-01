@@ -12,3 +12,8 @@ output "storage_account" {
   description = "CI_TRIAGE_CORPUS_ACCOUNT, for the regression gate; also holds sandbox results and backups."
   value       = azurerm_storage_account.main.name
 }
+
+output "temporal_private_ip" {
+  description = "Temporal's frontend, reachable from the api subnet only."
+  value       = azurerm_network_interface.vm.private_ip_address
+}

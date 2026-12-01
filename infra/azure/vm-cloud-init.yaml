@@ -1,0 +1,216 @@
+#cloud-config
+# The VM (vm.tf): Ubuntu 24.04 on a B2ats v2, running the Temporal dev server
+# and the ci-triage worker as two containers, ported from the GCP free shape.
+#
+# The VM runs as the worker's managed identity. Secrets are read with a token
+# from the instance metadata service and the Key Vault REST API, written to
+# /run (tmpfs, gone at reboot), and never baked into an image or custom data.
+#
+# Memory: 1 GB in all. Each container gets a hard limit, so the one that
+# outgrows it is restarted on its own instead of the kernel picking a victim.
+#
+# Temporal's SQLite lives on a separate data disk that outlives the VM. It is
+# attached after the VM boots, so setup.sh waits for it, formats it only if it
+# has no filesystem yet, and mounts it.
+
+package_update: true
+packages:
+  - docker.io
+  - jq
+  - sqlite3
+
+write_files:
+  - path: /var/lib/ci-triage/setup.sh
+    permissions: "0700"
+    content: |
+      set -euo pipefail
+      disk=/dev/disk/azure/scsi1/lun0
+      for _ in $(seq 60); do [ -e "$disk" ] && break; sleep 5; done
+      [ -e "$disk" ] || { echo "data disk never appeared at $disk" >&2; exit 1; }
+      blkid "$disk" >/dev/null || mkfs.ext4 -q -L citriage "$disk"
+      mkdir -p /var/lib/ci-triage-data
+      grep -q 'LABEL=citriage' /etc/fstab ||
+        echo 'LABEL=citriage /var/lib/ci-triage-data ext4 defaults,nofail 0 2' >> /etc/fstab
+      mountpoint -q /var/lib/ci-triage-data || mount /var/lib/ci-triage-data
+      mkdir -p /var/lib/ci-triage-data/data /var/lib/ci-triage-data/temporal /run/ci-triage
+      chown 10001:10001 /var/lib/ci-triage-data/data
+      chown 10002:10002 /var/lib/ci-triage-data/temporal
+
+  - path: /var/lib/ci-triage/token.sh
+    permissions: "0700"
+    content: |
+      # Print an access token for the worker identity, for the resource in $1.
+      set -euo pipefail
+      curl -sf -H 'Metadata: true' \
+        "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=$1&client_id=${worker_client_id}" \
+        | jq -r .access_token
+
+  - path: /var/lib/ci-triage/fetch-secrets.sh
+    permissions: "0700"
+    content: |
+      set -euo pipefail
+      token=$(/var/lib/ci-triage/token.sh https://vault.azure.net)
+      # Print a secret's value, or nothing when it has none (the Langfuse keys
+      # are optional).
+      secret() {
+        curl -sf -H "Authorization: Bearer $token" \
+          "https://${vault}.vault.azure.net/secrets/$1?api-version=7.4" \
+          | jq -r '.value // empty' || true
+      }
+      mkdir -p /run/ci-triage
+      umask 077
+      secret github-app-private-key > /run/ci-triage/app.pem
+      chown 10001:10001 /run/ci-triage/app.pem
+      lf_public=$(secret langfuse-public-key)
+      lf_secret=$(secret langfuse-secret-key)
+      {
+        echo "TEMPORAL_ADDRESS=127.0.0.1:7233"
+        echo "GITHUB_APP_ID=${github_app_id}"
+        echo "GITHUB_APP_PRIVATE_KEY_FILE=/secrets/app.pem"
+        echo "CI_TRIAGE_MODEL=${model}"
+        echo "${model_key_env}=$(secret model-api-key)"
+        echo "CI_TRIAGE_POST_COMMENTS=${post_comments}"
+        echo "CI_TRIAGE_CAPTURES=/data/captures"
+        echo "CI_TRIAGE_CACHE=/data/verdict-cache"
+        echo "CI_TRIAGE_CONCURRENCY=1"
+        echo "CI_TRIAGE_SANDBOX=aca"
+        echo "CI_TRIAGE_SANDBOX_JOB=${sandbox_job}"
+        echo "CI_TRIAGE_SANDBOX_ACCOUNT=${account}"
+        echo "AZURE_CLIENT_ID=${worker_client_id}"
+        echo "PYDANTIC_AI_NO_BANNER=1"
+        if [ -n "$lf_public" ] && [ -n "$lf_secret" ]; then
+          echo "LANGFUSE_HOST=https://cloud.langfuse.com"
+          echo "LANGFUSE_PUBLIC_KEY=$lf_public"
+          echo "LANGFUSE_SECRET_KEY=$lf_secret"
+        fi
+      } > /run/ci-triage/worker.env
+
+  # Pull-based deploys: CI pushes `:latest` to ghcr.io (public, no login); this
+  # pulls it and restarts only the container whose image changed. CI needs no
+  # access to the VM.
+  - path: /var/lib/ci-triage/update.sh
+    permissions: "0700"
+    content: |
+      set -uo pipefail
+      roll() {
+        before=$(docker image inspect --format '{{.Id}}' "$1" 2>/dev/null || echo none)
+        docker pull -q "$1" >/dev/null || return 0
+        after=$(docker image inspect --format '{{.Id}}' "$1")
+        if [ "$before" != "$after" ]; then
+          echo "new image for $2, restarting"
+          systemctl restart "$2"
+        fi
+      }
+      roll '${temporal_image}' temporal.service
+      roll '${app_image}' ci-triage-worker.service
+
+  # A consistent copy of Temporal's database, taken while it runs, to the
+  # backups container (kept 7 days by the storage lifecycle policy).
+  - path: /var/lib/ci-triage/backup.sh
+    permissions: "0700"
+    content: |
+      set -euo pipefail
+      copy=/run/ci-triage/temporal-backup.db
+      trap 'rm -f "$copy"' EXIT
+      sqlite3 /var/lib/ci-triage-data/temporal/temporal.db ".backup $copy"
+      token=$(/var/lib/ci-triage/token.sh https://storage.azure.com)
+      curl -sf -X PUT --data-binary "@$copy" \
+        -H "Authorization: Bearer $token" -H 'x-ms-version: 2023-11-03' \
+        -H 'x-ms-blob-type: BlockBlob' \
+        "https://${account}.blob.core.windows.net/backups/temporal-$(date -u +%F).db"
+
+  - path: /etc/systemd/system/temporal.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Temporal dev server (SQLite on the data disk)
+      Wants=network-online.target docker.service
+      After=network-online.target docker.service
+
+      [Service]
+      Restart=always
+      RestartSec=5
+      ExecStartPre=/bin/bash /var/lib/ci-triage/setup.sh
+      ExecStartPre=-/usr/bin/docker rm -f temporal
+      ExecStartPre=-/usr/bin/docker pull ${temporal_image}
+      ExecStart=/usr/bin/docker run --rm --name temporal --network host --memory 320m \
+        -v /var/lib/ci-triage-data/temporal:/data ${temporal_image} \
+        server start-dev --headless --ip 0.0.0.0 --port 7233 \
+        --db-filename /data/temporal.db --log-level warn
+      ExecStop=/usr/bin/docker stop temporal
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/systemd/system/ci-triage-worker.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=ci-triage Temporal worker
+      Wants=temporal.service
+      After=temporal.service
+
+      [Service]
+      Restart=always
+      RestartSec=10
+      ExecStartPre=/bin/bash /var/lib/ci-triage/fetch-secrets.sh
+      ExecStartPre=-/usr/bin/docker rm -f ci-triage-worker
+      ExecStartPre=-/usr/bin/docker pull ${app_image}
+      ExecStart=/usr/bin/docker run --rm --name ci-triage-worker --network host --memory 480m \
+        --env-file /run/ci-triage/worker.env \
+        -v /run/ci-triage/app.pem:/secrets/app.pem:ro -v /var/lib/ci-triage-data/data:/data \
+        ${app_image} ci-triage worker
+      ExecStop=/usr/bin/docker stop ci-triage-worker
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/systemd/system/ci-triage-update.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Roll the Temporal and worker containers to the latest images
+
+      [Service]
+      Type=oneshot
+      ExecStart=/bin/bash /var/lib/ci-triage/update.sh
+
+  - path: /etc/systemd/system/ci-triage-update.timer
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Check for new images every five minutes
+
+      [Timer]
+      OnBootSec=5min
+      OnUnitActiveSec=5min
+
+      [Install]
+      WantedBy=timers.target
+
+  - path: /etc/systemd/system/ci-triage-backup.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Back up Temporal's database to Blob storage
+
+      [Service]
+      Type=oneshot
+      ExecStart=/bin/bash /var/lib/ci-triage/backup.sh
+
+  - path: /etc/systemd/system/ci-triage-backup.timer
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Back up Temporal's database every night
+
+      [Timer]
+      OnCalendar=*-*-* 03:00:00 UTC
+      Persistent=true
+
+      [Install]
+      WantedBy=timers.target
+
+runcmd:
+  - systemctl daemon-reload
+  - systemctl enable --now temporal.service ci-triage-worker.service ci-triage-update.timer ci-triage-backup.timer
