@@ -56,6 +56,30 @@ resource "azurerm_role_assignment" "deployer_assigns_api_identity" {
   principal_id         = azurerm_user_assigned_identity.main["deployer"].principal_id
 }
 
+# Updating an app or a job is checked against its environment too: the caller
+# must be allowed to "join" it.
+resource "azurerm_role_definition" "environment_joiner" {
+  name        = "${local.name} environment joiner"
+  scope       = azurerm_resource_group.main.id
+  description = "Place a container app or job in a ci-triage Container Apps environment."
+
+  permissions {
+    actions = ["Microsoft.App/managedEnvironments/join/action"]
+  }
+
+  assignable_scopes = [azurerm_resource_group.main.id]
+}
+
+resource "azurerm_role_assignment" "deployer_joins_environments" {
+  for_each = {
+    main = azurerm_container_app_environment.main.id
+    box  = azurerm_container_app_environment.box.id
+  }
+  scope              = each.value
+  role_definition_id = azurerm_role_definition.environment_joiner.role_definition_resource_id
+  principal_id       = azurerm_user_assigned_identity.main["deployer"].principal_id
+}
+
 resource "azurerm_role_assignment" "gate_reads_corpus" {
   scope                = azurerm_storage_container.main["corpus"].id
   role_definition_name = "Storage Blob Data Reader"

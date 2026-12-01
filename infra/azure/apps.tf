@@ -105,6 +105,12 @@ resource "azurerm_container_app" "api" {
         name  = "CI_TRIAGE_POST_COMMENTS"
         value = var.post_comments ? "1" : "0"
       }
+      # The intake fixes each run's options when it starts the workflow; this
+      # turns the reproduce step on (the worker holds the sandbox's own settings).
+      env {
+        name  = "CI_TRIAGE_SANDBOX"
+        value = "aca"
+      }
       env {
         name        = "GITHUB_WEBHOOK_SECRET"
         secret_name = "github-webhook-secret"

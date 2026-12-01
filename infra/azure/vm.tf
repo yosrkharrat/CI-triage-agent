@@ -72,6 +72,14 @@ resource "azurerm_linux_virtual_machine" "temporal" {
     temporal_image   = local.image.temporal
     app_image        = local.image.app
   }))
+
+  # The worker reads its secrets and blobs on first boot; its roles must exist
+  # by then (fetch-secrets.sh also retries while they propagate).
+  depends_on = [
+    azurerm_role_assignment.secret_reader,
+    azurerm_role_assignment.worker_blobs,
+    azurerm_role_assignment.worker_delegates,
+  ]
 }
 
 resource "azurerm_managed_disk" "data" {

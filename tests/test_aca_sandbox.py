@@ -15,7 +15,8 @@ from ci_triage.sandbox import REPRO_SCRIPT, SETUP_OK
 JOB = ("/subscriptions/s/resourceGroups/ci-triage/providers/Microsoft.App/jobs/"
        "ci-triage-sandbox")
 JOB_BODY = {"properties": {"template": {"containers": [
-    {"name": "sandbox", "image": "ghcr.io/x/ci-triage-sandbox:abc"}]}}}
+    {"name": "sandbox", "image": "ghcr.io/x/ci-triage-sandbox:abc",
+     "resources": {"cpu": 2.0, "memory": "4Gi"}}]}}}
 RESULT = json.dumps({"exit_code": 1, "timed_out": False,
                      "output": f"{SETUP_OK}\nFAILED tests/test_x.py::test_y\n"})
 
@@ -61,6 +62,8 @@ def test_starts_the_job_with_the_script_and_reads_its_result() -> None:
                                         patch="diff --git")
     [container] = seen["start"]["containers"]
     assert (container["name"], container["image"]) == ("sandbox", "ghcr.io/x/ci-triage-sandbox:abc")
+    # An execution template replaces the container: the job's size must ride along.
+    assert container["resources"] == {"cpu": 2.0, "memory": "4Gi"}
     env = {e["name"]: e["value"] for e in container["env"]}
     assert env["CI_TRIAGE_SCRIPT"] == REPRO_SCRIPT
     assert (env["REPO_URL"], env["SHA"], env["CI_COMMAND"], env["HAS_PATCH"]) == (

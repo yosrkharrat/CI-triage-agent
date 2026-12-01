@@ -114,8 +114,12 @@ class ContainerAppsJobSandbox:
             "CI_TRIAGE_SCRIPT": REPRO_SCRIPT,
             "RESULT_URL": self.result_url(blob, timedelta(seconds=self.timeout + 600)),
         }
-        body = {"containers": [{"name": container["name"], "image": container["image"],
-                                "env": [{"name": k, "value": v} for k, v in env.items()]}]}
+        # An execution template replaces the job's container rather than merging
+        # into it, so everything but the env is carried over from the job itself.
+        override = {k: container[k] for k in ("name", "image", "resources", "command", "args")
+                    if k in container}
+        override["env"] = [{"name": k, "value": v} for k, v in env.items()]
+        body = {"containers": [override]}
         started_job = self.http.post(f"{ARM}{self.job}/start",
                                      params={"api-version": API_VERSION}, json=body,
                                      headers=self._headers())
