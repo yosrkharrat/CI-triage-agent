@@ -2,13 +2,13 @@
 
 Runs `CI_TRIAGE_SCRIPT` (ci_triage.sandbox.REPRO_SCRIPT, passed as an override
 so the image does not need rebuilding when the script changes) with the patch
-on stdin, and writes how it ended to gs://$RESULT_BUCKET/$RESULT_OBJECT.
+on stdin, and writes how it ended to the blob `RESULT_URL` names.
 
 The command it runs is untrusted. It runs with the same environment this
-process has, minus the inputs it has no business reading, and it could reach
-the metadata server and mint this job's token itself. That token can create
-objects in the results bucket and nothing else, which is the point of the
-job's service account having no other role.
+process has, minus the inputs it has no business reading. The job has no
+managed identity, so there is no token to mint; the only credential it ever
+holds is the SAS in `RESULT_URL`, good for creating one blob, and the command
+never sees it.
 """
 
 import base64
@@ -16,7 +16,6 @@ import json
 import os
 import subprocess
 import sys
-import urllib.parse
 import urllib.request
 
 #: Kill the command this long before the job's own 900 s timeout, so there is
@@ -37,22 +36,14 @@ def clip(output: str) -> str:
     return "\n".join([*markers, output[-OUTPUT_CHARS:]])
 
 
-def token() -> str:
-    req = urllib.request.Request(
-        "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
-        headers={"Metadata-Flavor": "Google"},
-    )
-    with urllib.request.urlopen(req, timeout=10) as r:
-        return json.load(r)["access_token"]
-
-
 def upload(result: dict) -> None:
-    bucket, name = os.environ["RESULT_BUCKET"], os.environ["RESULT_OBJECT"]
-    url = ("https://storage.googleapis.com/upload/storage/v1/b/"
-           f"{urllib.parse.quote(bucket)}/o?uploadType=media&name={urllib.parse.quote(name)}"
-           "&ifGenerationMatch=0")  # create only: a result is never overwritten
-    req = urllib.request.Request(url, data=json.dumps(result).encode(), method="POST",
-                                 headers={"Authorization": f"Bearer {token()}",
+    """PUT the result to the one blob `RESULT_URL` names. The URL carries a
+    SAS the worker minted for that blob alone: create and write, for about
+    half an hour. `If-None-Match: *` makes it create-only, so a result is
+    never overwritten."""
+    req = urllib.request.Request(os.environ["RESULT_URL"], data=json.dumps(result).encode(),
+                                 method="PUT",
+                                 headers={"x-ms-blob-type": "BlockBlob", "If-None-Match": "*",
                                           "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30):
         pass
@@ -63,7 +54,7 @@ def main() -> int:
     patch = base64.b64decode(os.environ.get("PATCH_B64", "")).decode() if os.environ.get(
         "PATCH_B64") else ""
     env = {k: v for k, v in os.environ.items()
-           if k not in {"CI_TRIAGE_SCRIPT", "PATCH_B64", "RESULT_BUCKET", "RESULT_OBJECT"}}
+           if k not in {"CI_TRIAGE_SCRIPT", "PATCH_B64", "RESULT_URL"}}
     try:
         proc = subprocess.run(["bash", "-c", script], input=patch, env=env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
