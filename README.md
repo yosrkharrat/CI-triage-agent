@@ -146,7 +146,7 @@ so that class will not get an accuracy number worth reading from this corpus.
 Every figure below is citation verification. It needs no labels and covers every
 fixture a model has answered.
 
-### Rebuild in progress: Temporal, typed failures, a regression gate, GCP
+### Rebuild in progress: Temporal, typed failures, a regression gate, Azure
 
 The service is being rebuilt on production tooling, with each change measured
 against a baseline taken first:
@@ -174,12 +174,13 @@ against a baseline taken first:
 - **Regression gate** ([`gate.py`](src/ci_triage/gate.py)): CI scores the
   corpus and fails when the citation rate drops by more than noise can
   explain. Traces go to Langfuse or any OTLP backend.
-- **Deployment** ([infra/](infra/README.md)): Terraform for GCP in two
-  shapes. The default fits GCP's free tier (~$3–5 a month): Temporal and the
-  worker on one e2-micro VM, the webhook intake on Cloud Run. The managed shape
-  (~$85) adds Cloud SQL and a Cloud Run worker. Both have Secret Manager, a
-  sandbox Cloud Run Job with its own locked-down identity, budget alerts, and
-  keyless deploys from GitHub Actions over OIDC.
+- **Deployment** ([infra/azure/](infra/azure/README.md)): Terraform for Azure
+  for Students, about $4 a month and no card ([ADR 0011](docs/adr/0011-azure-for-students.md)).
+  Temporal and the worker on one free-hours VM, the webhook intake on Container
+  Apps, the sandbox as a Container Apps Job with no network route to the VM and
+  no identity. Key Vault, a $5 budget alert, images on ghcr.io, and keyless
+  deploys from GitHub Actions over OIDC. (A GCP version was written first and
+  never applied; it is in git history.)
 
 ## The idea it is built around
 

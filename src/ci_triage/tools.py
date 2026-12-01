@@ -269,6 +269,8 @@ class TriageContext:
         #: keeps a triage offline and the tool off the agent.
         self.sandbox = sandbox
         self.reproductions: list[Reproduction] = []
+        #: Sandbox runs attempted, failed ones included, against MAX_REPRODUCTIONS.
+        self.sandbox_attempts = 0
         #: Set by the agent's citation check: how many times the verdict was
         #: sent back, and (verified, cited) for the first verdict it returned.
         self.repairs = 0
@@ -600,11 +602,18 @@ class TriageContext:
         """Run `command` at the run's commit in the sandbox, patched or not."""
         if self.sandbox is None:
             return "No sandbox is configured for this run."
-        if len(self.reproductions) >= MAX_REPRODUCTIONS:
+        if self.sandbox_attempts >= MAX_REPRODUCTIONS:
             return (f"The sandbox has already run {MAX_REPRODUCTIONS} times for this triage, "
                     "the limit. Conclude from what those runs and the logs show.")
+        self.sandbox_attempts += 1
         url = f"https://github.com/{self.run.repository.full_name}"
-        r = self.sandbox.run(url, self.run.head_sha, command, patch)
+        # The sandbox is optional evidence. If it cannot run (a refused start,
+        # a quota), the agent is told so and carries on from the logs; the
+        # triage does not fail over it.
+        try:
+            r = self.sandbox.run(url, self.run.head_sha, command, patch)
+        except Exception as exc:  # any sandbox failure is reported, not raised
+            return f"The sandbox could not run: {type(exc).__name__}: {str(exc)[:300]}"
         self.reproductions.append(r)
         return r.render()
 

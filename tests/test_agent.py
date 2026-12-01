@@ -682,3 +682,24 @@ def test_the_sandbox_runs_at_most_max_reproductions_times():
         last = ctx.reproduce("cargo test")
     assert len(sandbox.calls) == MAX_REPRODUCTIONS
     assert "the limit" in last
+
+
+def test_a_sandbox_that_cannot_start_is_reported_to_the_agent_not_raised():
+    import httpx
+
+    from ci_triage.tools import MAX_REPRODUCTIONS
+
+    class _RefusingSandbox(_FakeSandbox):
+        def run(self, repo_url, sha, command, patch=None):
+            self.calls.append((repo_url, sha, command, patch))
+            req = httpx.Request("POST", "https://management.azure.com/x/start")
+            raise httpx.HTTPStatusError("403", request=req, response=httpx.Response(403, request=req))
+
+    sandbox = _RefusingSandbox()
+    ctx = TriageContext(FIXTURE, sandbox=sandbox)
+    first = ctx.reproduce("cargo test")
+    assert "could not run" in first and "403" in first
+    for _ in range(MAX_REPRODUCTIONS + 2):
+        last = ctx.reproduce("cargo test")
+    assert len(sandbox.calls) == MAX_REPRODUCTIONS and "the limit" in last
+    assert ctx.reproductions == []

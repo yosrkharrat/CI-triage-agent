@@ -1,6 +1,8 @@
 # 0007. The sandbox is a separate Cloud Run Job with a role-less identity
 
-Date: 2026-11-29 · Status: accepted, egress allowlist pending
+Date: 2026-11-29 · Status: superseded by [0011](0011-azure-for-students.md):
+the sandbox is now a Container Apps Job with no identity at all. The reasoning
+here (a separate job, nothing shared with the keys) carries over.
 
 ## Context
 

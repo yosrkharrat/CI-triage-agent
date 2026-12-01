@@ -1,5 +1,5 @@
 # The Temporal CLI, whose `server start-dev` is the free shape's Temporal
-# server (infra/terraform/free-cloud-init.yaml). Built here rather than pulled,
+# server (infra/azure/vm-cloud-init.yaml). Built here rather than pulled,
 # so the VM runs a release pinned by version and by hash, the same one CI tests
 # against (.github/workflows/ci.yml).
 FROM debian:12-slim

@@ -1,6 +1,7 @@
 # 0010. The free tier is the default shape; the managed shape is a switch
 
-Date: 2026-11-29 · Status: accepted, not yet applied. Supersedes the cost
+Date: 2026-11-29 · Status: superseded by [0011](0011-azure-for-students.md)
+(never applied: GCP needs a billing account). Earlier: supersedes the cost
 model of [0006](0006-gcp-cloud-run-self-hosted-temporal.md), not its pieces.
 
 ## Context
