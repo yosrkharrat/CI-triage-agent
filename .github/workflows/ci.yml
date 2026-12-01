@@ -54,7 +54,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: infra/terraform
+        working-directory: infra/azure
     steps:
       - uses: actions/checkout@v4
 
@@ -70,17 +70,17 @@ jobs:
   # (src/ci_triage/gate.py). Verdicts are cached under a hash of everything the
   # model sees, and the cache is restored here, so a PR that leaves the prompt,
   # the log reduction and the model alone costs nothing; one that changes them
-  # pays for exactly the fixtures it changed. Skipped until the corpus bucket
+  # pays for exactly the fixtures it changed. Skipped until the corpus account
   # and a model key are configured, and on fork PRs, which get neither.
   regression-gate:
     if: >-
-      vars.CI_TRIAGE_CORPUS_BUCKET != '' &&
+      vars.CI_TRIAGE_CORPUS_ACCOUNT != '' &&
       (github.event_name != 'pull_request' ||
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write   # read the corpus bucket via OIDC; no key in secrets
+      id-token: write   # read the corpus container via OIDC; no key in secrets
     env:
       GATE_MODEL: ${{ vars.CI_TRIAGE_GATE_MODEL || 'groq:openai/gpt-oss-120b' }}
     steps:
@@ -92,14 +92,17 @@ jobs:
 
       - run: uv sync --locked
 
-      - uses: google-github-actions/auth@v2
+      - uses: azure/login@v2
         with:
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-
-      - uses: google-github-actions/setup-gcloud@v2
+          client-id: ${{ vars.AZURE_GATE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - name: Fetch the corpus
-        run: gcloud storage cat "gs://${{ vars.CI_TRIAGE_CORPUS_BUCKET }}/corpus.tar.gz" | tar xz
+        run: >-
+          az storage blob download --auth-mode login --only-show-errors
+          --account-name "${{ vars.CI_TRIAGE_CORPUS_ACCOUNT }}" -c corpus -n corpus.tar.gz -f -
+          | tar xz
 
       # Keyed on the commit so every run saves what it paid for; restored from
       # the newest entry of any earlier commit. Saved below even when the gate

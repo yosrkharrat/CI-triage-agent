@@ -1,9 +1,10 @@
 name: Deploy
 
-# Runs only after CI has passed on main. Authenticates to GCP with GitHub's
-# OIDC token: there is no service account key in this repository's secrets,
-# and the deployer identity can only be assumed from main (see
-# infra/terraform/github_oidc.tf).
+# Runs only after CI has passed on main. Images go to ghcr.io with the job's
+# GITHUB_TOKEN; Azure is reached with GitHub's OIDC token through a federated
+# credential on the deployer identity (infra/azure/github.tf). There is no
+# Azure secret in this repository. The deployer is trusted only for the
+# `production` environment, whose branch rule allows main alone.
 on:
   workflow_run:
     workflows: [CI]
@@ -13,15 +14,16 @@ on:
 
 permissions:
   contents: read
-  id-token: write   # mint the OIDC token; nothing else
+  id-token: write   # mint the OIDC token
+  packages: write   # push to ghcr.io
 
 concurrency:
   group: deploy
   cancel-in-progress: false
 
 env:
-  REGION: ${{ vars.GCP_REGION }}
-  REGISTRY: ${{ vars.GCP_REGISTRY }}   # terraform output image_registry
+  REGISTRY: ghcr.io/${{ vars.CI_TRIAGE_IMAGE_OWNER }}
+  RG: ${{ vars.AZURE_RESOURCE_GROUP }}
   TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
@@ -29,7 +31,7 @@ jobs:
   # can also call main. So the run must also be a push, to this repository.
   deploy:
     if: >-
-      vars.GCP_DEPLOYER_SA != '' &&
+      vars.AZURE_DEPLOYER_CLIENT_ID != '' &&
       (github.event_name == 'workflow_dispatch' || (
         github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'push' &&
@@ -41,35 +43,34 @@ jobs:
         with:
           ref: ${{ env.TAG }}
 
-      - uses: google-github-actions/auth@v2
+      - uses: docker/login-action@v3
         with:
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: google-github-actions/setup-gcloud@v2
-
+      # The source label links each package to this repository.
       - name: Build and push images
         run: |
-          gcloud auth configure-docker "${REGISTRY%%/*}" --quiet
           for image in app:. sandbox:sandbox temporal:infra/temporal; do
-            name=${image%%:*}; context=${image#*:}
-            docker build -t "$REGISTRY/$name:$TAG" -t "$REGISTRY/$name:latest" "$context"
+            name=ci-triage-${image%%:*}; context=${image#*:}
+            docker build --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+              -t "$REGISTRY/$name:$TAG" -t "$REGISTRY/$name:latest" "$context"
             docker push --all-tags "$REGISTRY/$name"
           done
 
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_DEPLOYER_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
       # The worker goes first: a new intake must never start workflows that
-      # only a newer worker knows how to run. In the managed shape the worker
-      # is a Cloud Run service and is rolled here. In the free shape it runs on
-      # the Temporal VM, which pulls `:latest` every five minutes on its own
-      # (CI has no access to the VM), so the intake waits that long.
+      # only a newer worker knows how to run. The worker runs on the VM, which
+      # pulls `:latest` every five minutes on its own (CI has no access to the
+      # VM), so the intake waits that long.
       - name: Roll out
-        env:
-          SHAPE: ${{ vars.CI_TRIAGE_SHAPE || 'free' }}
         run: |
-          gcloud run jobs update ci-triage-sandbox --region "$REGION" --image "$REGISTRY/sandbox:$TAG"
-          if [ "$SHAPE" = managed ]; then
-            gcloud run services update ci-triage-worker --region "$REGION" --image "$REGISTRY/app:$TAG"
-          else
-            sleep 360
-          fi
-          gcloud run services update ci-triage-api --region "$REGION" --image "$REGISTRY/app:$TAG"
+          az containerapp job update -n ci-triage-sandbox -g "$RG" --image "$REGISTRY/ci-triage-sandbox:$TAG" --only-show-errors -o none
+          sleep 360
+          az containerapp update -n ci-triage-api -g "$RG" --image "$REGISTRY/ci-triage-app:$TAG" --only-show-errors -o none
