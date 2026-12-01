@@ -17,3 +17,12 @@ output "temporal_private_ip" {
   description = "Temporal's frontend, reachable from the api subnet only."
   value       = azurerm_network_interface.vm.private_ip_address
 }
+
+output "webhook_url" {
+  description = "Set this as the GitHub App's webhook URL."
+  value       = "https://${azurerm_container_app.api.ingress[0].fqdn}/webhook"
+}
+
+output "sandbox_job_id" {
+  value = azurerm_container_app_job.sandbox.id
+}
