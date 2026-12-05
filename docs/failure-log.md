@@ -3,12 +3,16 @@
 Every failure caused on purpose, what happened, and what changed because of
 it. Newest first. The scenarios and their raw numbers are in
 [`reports/chaos/`](../reports/chaos/); how they are run is in
-[ADR 0001](adr/0001-measure-before-changing.md). So far all runs are local
-(real processes, fake GitHub and model); runs against the deployed dev stack
-start once it is applied.
+[ADR 0001](adr/0001-measure-before-changing.md). The chaos runs are local
+(real processes, fake GitHub and model). Since 5 Dec the service also runs live
+on the owner's Mac against real webhooks from `ci-triage-demo`
+([ADR 0012](adr/0012-run-on-the-mac-until-a-cloud-is-available.md)).
 
 | date | system | failure caused | what happened | outcome |
 | --- | --- | --- | --- | --- |
+| 2026-12-05 | Temporal, on the Mac (first local deploy) | a failed run's webhook delivered while the stack was stopped | smee answered GitHub 200, so GitHub recorded it as delivered. On the next start, `ci-triage catch-up` read the hook's deliveries: replayed 1, already triaged 1, ignored 2. The replayed run was triaged: `regression` at 0.96, both citations verified, held for review because it proposes a fix | held, by the catch-up (replay locally, not a redelivery: GitHub cannot tell what smee dropped) |
+| 2026-12-05 | Temporal, on the Mac | a live triage while the public Action triaged the same run on the same Groq key (8k tokens a minute) | 33 rate-limit answers, waited out by the SDK, and three 400 `tool_use_failed`; the in-run retries used up the 12-request budget and the run ended `failed` at `diagnose`, `over_budget`. The Action, on the same run, answered | **open**: an in-run tool-call retry counts against the request budget, and a run that fails this way is never retried (its workflow id is taken). Accepted for now; the free tier is the constraint |
+| 2026-12-05 | supervisor | terminal closed (SIGHUP) under the local stack; a process group whose leader died | before the fix, every child survived the supervisor, holding the ports and the model key | **fixed** before the first deploy: SIGHUP is handled, and every group is signalled, even one whose leader has exited (found in review, reproduced in a test) |
 | 2026-11-29 | Temporal | worker killed after GitHub stored the comment, before the reply | one comment, edited in place on retry; the run recorded it after 122.5 s | **fixed**: the post step had no heartbeat, so the dead worker was noticed only at its 2-minute timeout. Every activity now heartbeats: 22.2 s |
 | 2026-11-29 | Temporal | worker killed mid-diagnosis | resumed on the restarted worker after the 20 s heartbeat timeout; capture not redone; 1 model request paid twice | accepted: the agent conversation is one activity. Detection is slower than v1 (33.2 s against 9.9 s), the price of not assuming a single worker |
 | 2026-11-29 | Temporal | all eight scenarios | held | [report](../reports/chaos/temporal-2026-11-29.md) |

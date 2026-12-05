@@ -10,6 +10,7 @@
     ci-triage ls                   list fixtures and their labels
     ci-triage backfill             add history.json to older fixtures
     ci-triage serve                run the webhook service for live runs
+    ci-triage catch-up             replay webhooks missed while the service was down
     ci-triage review               approve or reject verdicts awaiting a human
     ci-triage reproduce <fixture>  rerun the failing step in a sandbox, and try a patch
     ci-triage action               triage the run a GitHub Actions event points at
@@ -746,6 +747,63 @@ def worker(
     except RuntimeError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None
+
+
+@app.command("catch-up")
+def catch_up_cmd(
+    repo: str = typer.Option(
+        "", help="owner/name whose webhook to read; defaults to CI_TRIAGE_WATCH_REPO"),
+    hook_url: str = typer.Option(
+        "", help="the URL the webhook posts to; defaults to CI_TRIAGE_SMEE_URL"),
+    hours: int = typer.Option(24, help="How far back to look"),
+    target: str = typer.Option("http://127.0.0.1:8000/webhook", help="The local intake"),
+) -> None:
+    """Replay webhooks GitHub sent while the service was not listening.
+
+    Reads the repo webhook's stored deliveries and posts each failed-run event
+    to the local intake, signed with GITHUB_WEBHOOK_SECRET. Runs already
+    triaged are refused by the intake as duplicates. Needs a token that can
+    read the repo's webhooks.
+    """
+    load_dotenv(".env.local")
+    load_dotenv(".env")
+    from ci_triage.catchup import NoHook, catch_up
+    from ci_triage.github import GitHubUnavailable, RateLimited
+
+    repo = repo or os.environ.get("CI_TRIAGE_WATCH_REPO", "")
+    hook_url = hook_url or os.environ.get("CI_TRIAGE_SMEE_URL", "")
+    secret = os.environ.get("GITHUB_WEBHOOK_SECRET", "")
+    missing = [n for n, v in (("CI_TRIAGE_WATCH_REPO", repo), ("CI_TRIAGE_SMEE_URL", hook_url),
+                              ("GITHUB_WEBHOOK_SECRET", secret)) if not v]
+    if missing:
+        console.print(f"[red]not set:[/red] {', '.join(missing)} — add to .env.local")
+        raise typer.Exit(1)
+
+    def post(body: bytes, headers: dict[str, str]) -> httpx.Response:
+        return httpx.post(target, content=body, headers=headers, timeout=30)
+
+    since = datetime.now(UTC) - timedelta(hours=hours)
+    try:
+        report = catch_up(GitHubClient(_token()), repo, hook_url, secret, since, post)
+    except NoHook as exc:
+        console.print(f"[red]{exc}[/red]")
+        console.print("Check that the webhook's payload URL is exactly CI_TRIAGE_SMEE_URL.")
+        raise typer.Exit(1) from None
+    except (GitHubUnavailable, RateLimited, httpx.TransportError) as exc:
+        # Right after the Mac wakes, the network is often not back yet.
+        console.print(f"[red]GitHub did not answer:[/red] {exc}")
+        console.print("Nothing was lost; run `ci-triage catch-up` again in a minute.")
+        raise typer.Exit(1) from None
+    except (GitHubError, httpx.HTTPStatusError) as exc:
+        console.print(f"[red]could not read the webhook's deliveries:[/red] {exc}")
+        console.print(f"The token needs [bold]Webhooks: read[/bold] on {repo} "
+                      "(classic token: read:repo_hook).")
+        raise typer.Exit(1) from None
+    console.print(f"replayed {len(report.replayed)} · already triaged {len(report.duplicate)} · "
+                  f"ignored {len(report.ignored)} · failed {len(report.failed)}")
+    if report.failed:
+        console.print(f"[red]the intake refused or did not answer:[/red] {', '.join(report.failed)}")
+        raise typer.Exit(1)
 
 
 def _serve_health(port: int) -> None:
