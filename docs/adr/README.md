@@ -17,3 +17,4 @@ stays.
 | [0008](0008-traces-over-otlp.md) | Traces go out over OTLP; Langfuse is a configuration, not a dependency | accepted |
 | [0009](0009-keyless-deploys.md) | CI reaches GCP through workload identity federation only | accepted, not yet applied |
 | [0010](0010-free-tier-default.md) | The free tier is the default shape; the managed shape is a switch | accepted, not yet applied |
+| [0012](0012-run-on-the-mac-until-a-cloud-is-available.md) | Run on the owner's Mac until a cloud is available (0011, Azure, is on the `azure-deploy` branch) | accepted |

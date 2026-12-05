@@ -350,6 +350,8 @@ them and deciding what broke.
 
 ## Running it on live runs
 
+*Deployed for now on the owner's Mac, fed by real webhooks through smee.io: see [`infra/local/README.md`](infra/local/README.md) and [ADR 0012](docs/adr/0012-run-on-the-mac-until-a-cloud-is-available.md).*
+
 `ci-triage serve` is a small FastAPI service for a GitHub App's webhook. It
 takes failed `workflow_run` deliveries, captures each run to disk exactly as
 `fetch` would, triages the capture, and decides what to do with the verdict:

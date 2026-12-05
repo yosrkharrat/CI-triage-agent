@@ -1,0 +1,79 @@
+# Running the service on a Mac
+
+Until there is a cloud to deploy to ([ADR 0012](../../docs/adr/0012-run-on-the-mac-until-a-cloud-is-available.md)),
+the whole service runs on the owner's Mac, fed by real webhooks from one repo.
+
+```
+GitHub ──webhook──▶ smee.io channel ◀──SSE── smee client ──POST──▶ intake :8000 ──▶ Temporal :7233
+                                              (on the Mac)            │                 ▲
+                                                                      └── /runs        worker ──▶ GitHub, model
+```
+
+Everything on the Mac listens on 127.0.0.1. GitHub never reaches the Mac
+directly: the smee client holds an outbound connection to smee.io and replays
+each webhook to the intake, so `/runs` (no login unless a review token is set)
+is not on the internet.
+
+Not running here: reproductions (the sandbox; off until it can run as a GitHub
+Actions job), and comments on PRs (every verdict is a dry run).
+
+## One-time setup
+
+1. **A smee channel.** Open <https://smee.io/new> and copy the URL it lands on.
+2. **`.env.local`**, next to the existing keys:
+
+   ```
+   CI_TRIAGE_SMEE_URL=https://smee.io/<your channel>
+   CI_TRIAGE_WATCH_REPO=yosrkharrat/ci-triage-demo
+   ```
+
+3. **The repo webhook**, on the watched repo: Settings → Webhooks → Add webhook.
+   - Payload URL: the smee channel URL
+   - Content type: `application/json`
+   - Secret: the value of `GITHUB_WEBHOOK_SECRET` in `.env.local`
+   - Events: *Let me select individual events* → **Workflow runs** only
+4. **The token.** The worker reads runs with `GITHUB_TOKEN`. The catch-up also
+   reads the webhook's stored deliveries, which needs **Webhooks: read** on the
+   watched repo (fine-grained token), or `read:repo_hook` (classic). Check with
+   `uv run ci-triage catch-up --hours 1` once the stack is up: a
+   "Webhooks: read" message means the token cannot.
+
+## Daily use
+
+```bash
+uv run python scripts/local_up.py     # starts everything; Ctrl-C stops everything
+```
+
+It refuses to start if port 7233 or 8000 is taken (a stack already running) or
+if either variable above is missing. It then starts, in order: Temporal, the
+intake, the worker, the smee client, and `ci-triage catch-up` once. If any of
+the first four exits, it stops the rest and says which one, and where its log is.
+
+**After the laptop was closed:** smee keeps nothing for a client that is not
+connected, and GitHub still records those deliveries as delivered (smee
+answered). The catch-up reads the last 24 hours of the webhook's deliveries
+from GitHub and replays each failed-run event to the intake, signed with the
+webhook secret. Runs already triaged come back as duplicates and change
+nothing. To look further back: `uv run ci-triage catch-up --hours 72`.
+
+## Reading verdicts
+
+```bash
+curl -s http://127.0.0.1:8000/runs -H "Authorization: Bearer $CI_TRIAGE_REVIEW_TOKEN"
+```
+
+The header is needed only when `CI_TRIAGE_REVIEW_TOKEN` is set; load it from
+`.env.local` into the shell (`set -a; source .env.local; set +a`) rather than
+typing it.
+
+## What to check
+
+- **Logs:** `.ci-triage/logs/{temporal,intake,worker,smee,catch-up}.log`.
+- **State:** Temporal's history is `.ci-triage/temporal.db`; captures are under
+  `.ci-triage/runs/`. Deleting the database forgets which runs were triaged, so
+  the next catch-up triages the last 24 hours again.
+- **Model quota:** the default model is on Groq's free tier, about ten triages
+  a day, and its 8k-token per-request cap is too small for some large runs.
+  A run that hits the quota waits and retries; one over the cap fails.
+- **Memory:** four small processes, a few hundred MB together. Still one stack
+  at a time.
