@@ -59,12 +59,14 @@ and a GitHub Actions sandbox later (option B).
   ones; the existing `GITHUB_WEBHOOK_SECRET` signature check rejects the latter.
 - **Webhook**: a repo webhook on `ci-triage-demo`, `workflow_run` events only,
   payload URL = the smee channel, secret = `GITHUB_WEBHOOK_SECRET`.
-- **Catch-up**: smee drops events while no client is connected. On start, a
-  step lists the repo hook's recent deliveries (GitHub's
-  `/repos/{o}/{r}/hooks/{id}/deliveries`, last 24 h) and asks GitHub to
-  redeliver each `workflow_run` delivery the service has no workflow for.
-  Duplicates are harmless (intake answers `duplicate`). Needs a token allowed
-  to read and redeliver the repo's hooks.
+- **Catch-up**: smee drops events while no client is connected, and GitHub
+  still records those deliveries as successful (smee.io answered 200), so
+  GitHub's delivery status cannot say what was missed. On start, a step lists
+  the repo hook's deliveries from the last 24 h (GitHub's
+  `/repos/{o}/{r}/hooks/{id}/deliveries`) and replays each
+  `workflow_run.completed` payload straight to the local intake, signed with
+  `GITHUB_WEBHOOK_SECRET`. Runs already triaged answer `duplicate`. Needs a
+  token that can read the repo's hooks (*Webhooks: read*), not write.
 - **Supervisor**: `scripts/local-up.sh` refuses to start if port 7233 or 8000 is
   taken, starts the four processes in order (Temporal, waits for it; intake,
   waits for `/healthz`; worker; smee), runs the catch-up, writes each log to
@@ -86,6 +88,6 @@ and a GitHub Actions sandbox later (option B).
 
 - Whether the catch-up is a CLI command (`ci-triage catch-up`) or part of the
   script; a CLI command is testable, and is the default.
-- Which token the catch-up uses: if `GITHUB_TOKEN` lacks hook permissions,
+- Which token the catch-up uses: if `GITHUB_TOKEN` cannot read hooks,
   say so and ask the owner for a fine-grained token scoped to
-  `ci-triage-demo` with *Webhooks: read and write*.
+  `ci-triage-demo` with *Webhooks: read*.
