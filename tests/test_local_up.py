@@ -168,3 +168,12 @@ def test_a_dead_leader_does_not_leave_its_children_behind(tmp_path: Path):
     finally:
         if not _gone(grandchild):
             os.kill(grandchild, signal.SIGKILL)
+
+
+def test_allows_the_actions_sandbox_with_its_repo():
+    gha = {**ENV_OK, "CI_TRIAGE_SANDBOX": "gha", "CI_TRIAGE_SANDBOX_REPO": "o/s"}
+    assert local_up.preflight(gha, ports=()) == []
+    no_repo = {**ENV_OK, "CI_TRIAGE_SANDBOX": "gha"}
+    assert "CI_TRIAGE_SANDBOX_REPO" in " ".join(local_up.preflight(no_repo, ports=()))
+    docker = {**ENV_OK, "CI_TRIAGE_SANDBOX": "docker"}
+    assert "CI_TRIAGE_SANDBOX" in " ".join(local_up.preflight(docker, ports=()))

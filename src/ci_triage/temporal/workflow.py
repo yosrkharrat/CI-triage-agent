@@ -197,7 +197,9 @@ class TriageWorkflow:
         )
         self._move(evidence_ok=citations.ok, checks=citations.checks)
 
-        if opts.sandbox and citations.ok and verdict.category in REPRODUCIBLE:
+        # `opts.sandbox` alone is how workflows started before `reproduce`
+        # existed asked for this step; they keep it.
+        if (opts.reproduce or opts.sandbox) and citations.ok and verdict.category in REPRODUCIBLE:
             self._move(step="reproduce")
             # Optional, and nothing below reads it: a sandbox that fails leaves
             # its failure on the state, and the verified diagnosis carries on.

@@ -50,7 +50,10 @@ def options(settings: Settings) -> TriageOptions:
     return TriageOptions(
         model=settings.model or MODEL,
         post_comments=settings.post_comments,
-        sandbox=bool(settings.sandbox),
+        # The sandbox checks the verdict once it is given; the agent gets it as a
+        # tool only when asked, since each of its tries costs model requests.
+        reproduce=bool(settings.sandbox),
+        sandbox=bool(settings.sandbox) and settings.sandbox_tool,
     )
 
 
