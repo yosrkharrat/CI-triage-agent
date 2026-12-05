@@ -30,7 +30,9 @@ def _zip(result: dict) -> bytes:
 class FakeGitHub:
     def __init__(self, *, private: bool = False, appears_after: int = 0, finishes_after: int = 0,
                  never_appears: bool = False, never_finishes: bool = False,
-                 artifact: dict | None = None, others: list[dict] | None = None):
+                 artifact: dict | None = None, others: list[dict] | None = None,
+                 artifact_size: int = 200, raw_zip: bytes | None = None,
+                 poll_errors: list[httpx.Response | Exception] | None = None):
         self.private = private
         self.appears_after = appears_after
         self.finishes_after = finishes_after
@@ -39,6 +41,9 @@ class FakeGitHub:
         self.artifact = artifact if artifact is not None else {
             "exit_code": 1, "timed_out": False, "output": "::ci-triage::setup-ok\nFAILED"}
         self.others = others or []
+        self.artifact_size = artifact_size
+        self.raw_zip = raw_zip
+        self.poll_errors = list(poll_errors or [])
         self.dispatched: dict | None = None
         self.list_polls = 0
         self.run_polls = 0
@@ -51,7 +56,7 @@ class FakeGitHub:
         self.requests.append(req)
         path, method = req.url.path, req.method
         if req.url.host == "blob.example":
-            return httpx.Response(200, content=_zip(self.artifact))
+            return httpx.Response(200, content=self.raw_zip or _zip(self.artifact))
         if path == "/repos/a/b" and method == "GET":
             return httpx.Response(200, json={"private": self.private})
         if path.endswith("/dispatches") and method == "POST":
@@ -64,6 +69,11 @@ class FakeGitHub:
                 runs.append(self._ours())
             return httpx.Response(200, json={"workflow_runs": runs})
         if path == f"/repos/{SANDBOX}/actions/runs/42" and method == "GET":
+            if self.poll_errors:
+                err = self.poll_errors.pop(0)
+                if isinstance(err, Exception):
+                    raise err
+                return err
             self.run_polls += 1
             done = not self.never_finishes and self.run_polls > self.finishes_after
             return httpx.Response(200, json={"status": "completed" if done else "in_progress",
@@ -72,7 +82,8 @@ class FakeGitHub:
             return httpx.Response(202)
         if path == f"/repos/{SANDBOX}/actions/runs/42/artifacts":
             arts = [] if self.artifact == {} else [
-                {"name": "result", "archive_download_url": f"{API}/repos/{SANDBOX}/actions/artifacts/9/zip"}]
+                {"name": "result", "size_in_bytes": self.artifact_size,
+                 "archive_download_url": f"{API}/repos/{SANDBOX}/actions/artifacts/9/zip"}]
             return httpx.Response(200, json={"artifacts": arts})
         if path == f"/repos/{SANDBOX}/actions/artifacts/9/zip":
             return httpx.Response(302, headers={"Location": BLOB})
@@ -178,3 +189,53 @@ def test_make_sandbox_gha(monkeypatch):
     monkeypatch.delenv("CI_TRIAGE_SANDBOX_REPO")
     with pytest.raises(RuntimeError, match="CI_TRIAGE_SANDBOX_REPO"):
         make_sandbox("gha")
+
+
+# -- the artifact is written by untrusted code ---------------------------------
+
+
+def test_an_oversized_artifact_is_not_downloaded():
+    fake = FakeGitHub(artifact_size=50 * 1024 * 1024)
+    r = _box(fake).run(TARGET, "abc", "pytest")
+    assert r.setup_failed == "runner"
+    assert not any(q.url.host == "blob.example" for q in fake.requests)
+
+
+def test_a_result_file_that_unpacks_too_large_is_refused():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("result.json", '{"output": "' + "a" * 5_000_000 + '"}')
+    r = _box(FakeGitHub(raw_zip=buf.getvalue())).run(TARGET, "abc", "pytest")
+    assert r.setup_failed == "runner"
+
+
+@pytest.mark.parametrize("result", [
+    ["not", "an", "object"],
+    {"exit_code": "1", "timed_out": False, "output": "x"},
+    {"exit_code": 1, "timed_out": "no", "output": "x"},
+    {"exit_code": 1, "timed_out": False, "output": 7},
+])
+def test_a_result_of_the_wrong_shape_is_a_runner_failure(result):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("result.json", json.dumps(result))
+    r = _box(FakeGitHub(raw_zip=buf.getvalue())).run(TARGET, "abc", "pytest")
+    assert r.setup_failed == "runner"
+
+
+# -- GitHub misbehaving after the dispatch -------------------------------------
+
+
+def test_a_passing_api_hiccup_while_polling_is_polled_through():
+    fake = FakeGitHub(poll_errors=[httpx.Response(502, text="<html>Bad gateway</html>"),
+                                   httpx.ConnectError("reset")])
+    r = _box(fake).run(TARGET, "abc", "pytest")
+    assert r.exit_code == 1 and r.setup_failed is None
+
+
+def test_a_persistent_api_error_is_reported_as_such_and_the_run_cancelled():
+    fake = FakeGitHub(poll_errors=[httpx.Response(403, json={"message": "rate limit"})] * 20)
+    r = _box(fake).run(TARGET, "abc", "pytest")
+    assert r.setup_failed == "github-api"
+    assert not r.timed_out
+    assert any(q.method == "POST" and q.url.path.endswith("/runs/42/cancel") for q in fake.requests)

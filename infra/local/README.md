@@ -85,10 +85,11 @@ that holds no secrets.
    CI_TRIAGE_SANDBOX_REPO=<owner>/ci-triage-sandbox
    ```
 
-The verdict does not wait for it. `/runs/<owner>/<repo>/<run>/<attempt>` shows
-the result under `reproduction`: `reproduced` (failed again), not reproduced
-(passed), or why it could not run (`setup failed at setup`, `command-not-found`,
-`private-repo`, a timeout). Each run's log is public, in the sandbox
+The run waits for it before going to review, usually a few minutes (up to 25),
+so a reviewer sees the result. `/runs/<owner>/<repo>/<run>/<attempt>` shows it
+under `reproduction`: `reproduced` (the command failed again; not necessarily
+the same way), not reproduced (it passed), or why it could not run (`setup
+failed at setup`, `command-not-found`, `private-repo`, `github-api`, a timeout). Each run's log is public, in the sandbox
 repository's Actions tab. Only public repositories can be reproduced.
 
 ## Reading verdicts

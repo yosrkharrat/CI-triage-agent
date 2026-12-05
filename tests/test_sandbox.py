@@ -278,4 +278,48 @@ def test_failing_setup_is_the_failed_jobs_earlier_run_steps():
 
     ctx = TriageContext(LANGCHAIN)
     assert ctx.failing_command() == "make test PYTEST_EXTRA=-q"
-    assert ctx.failing_setup() == "uv sync --group test --dev"
+    from ci_triage.sandbox import setup_script
+
+    assert ctx.failing_setup() == setup_script(["uv sync --group test --dev"])
+
+
+# -- each setup step as GitHub runs it ---------------------------------------
+
+
+def test_an_early_exit_in_one_setup_step_does_not_skip_the_next(repo):
+    """`exit 0` is how a step says "nothing to do here", not "stop the job"."""
+    from ci_triage.sandbox import setup_script
+
+    url, sha = repo
+    setup = setup_script(["exit 0", "touch made"])
+    assert LocalSandbox().run(url, sha, "test -f made", setup=setup).passed
+
+
+def test_a_cd_in_one_setup_step_does_not_move_the_next(repo):
+    from ci_triage.sandbox import setup_script
+
+    url, sha = repo
+    setup = setup_script(["mkdir -p sub && cd sub", "touch made"])
+    assert LocalSandbox().run(url, sha, "test -f made", setup=setup).passed
+
+
+def test_github_env_written_by_setup_reaches_the_command(repo):
+    from ci_triage.sandbox import setup_script
+
+    url, sha = repo
+    setup = setup_script(['echo "GREETING=hello there" >> "$GITHUB_ENV"'])
+    r = LocalSandbox().run(url, sha, 'test "$GREETING" = "hello there"', setup=setup)
+    assert r.passed, r.output
+
+
+def test_github_path_written_by_setup_reaches_the_command(repo):
+    from ci_triage.sandbox import setup_script
+
+    url, sha = repo
+    setup = setup_script([
+        "mkdir -p tools && printf '#!/bin/sh\\necho from-tool\\n' > tools/mytool && chmod +x tools/mytool",
+        'echo "$PWD/tools" >> "$GITHUB_PATH"',
+    ])
+    r = LocalSandbox().run(url, sha, "mytool", setup=setup)
+    assert r.passed, r.output
+    assert "from-tool" in r.output

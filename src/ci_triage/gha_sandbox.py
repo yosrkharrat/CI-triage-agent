@@ -13,7 +13,8 @@ be reproduced: cloning a private one would need a token in the job.
 
 Every way this can go wrong short of the command itself running is reported as
 a setup failure, never as a reproduction: a private target, a patch too large
-for the dispatch inputs, a run that never appears (`dispatch`), a run that
+for the dispatch inputs, a run that never appears (`dispatch`), GitHub failing
+to answer five times in a row (`github-api`), a run that
 ended without its result (`runner`). A run that does not finish in time is
 cancelled and reported as timed out.
 """
@@ -21,6 +22,7 @@ cancelled and reported as timed out.
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import json
 import os
@@ -38,7 +40,17 @@ API = "https://api.github.com"
 #: `workflow_dispatch` inputs share a 65,535-character budget with the script,
 #: the command and the setup; the patch gets most of it.
 PATCH_B64_LIMIT = 48_000
+#: The job clips its output to 60,000 characters; anything much larger than
+#: that was not written by the job's own step.
+MAX_ARTIFACT_BYTES = 1_000_000
+MAX_RESULT_BYTES = 256 * 1024
+#: Failed API calls in a row before a poll gives up.
+API_ERRORS_IN_A_ROW = 5
 _PUBLIC_GITHUB = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
+
+
+class _ApiError(Exception):
+    """GitHub kept failing to answer a call the sandbox needs."""
 
 
 @dataclass
@@ -101,57 +113,129 @@ class GitHubActionsSandbox:
         if r.status_code != 204:
             return failed("dispatch", f"GitHub answered {r.status_code}: {r.text[:300]}")
 
-        run_id = self._find(run_key)
-        if run_id is None:
-            return failed("dispatch", f"no run titled 'reproduce {run_key}' "
-                                      f"appeared within {self.find_timeout:.0f}s")
+        run_id: int | None = None
+        completed = False
+        try:
+            run_id = self._find(run_key)
+            if run_id is None:
+                return failed("dispatch", f"no run titled 'reproduce {run_key}' "
+                                          f"appeared within {self.find_timeout:.0f}s")
+            deadline = started + self.timeout
+            while True:
+                status = self._polled(f"/repos/{self.repo}/actions/runs/{run_id}")
+                if status.get("status") == "completed":
+                    completed = True
+                    break
+                if time.monotonic() > deadline:
+                    return _result(command, sha, patched, None, True, started, "")
+                time.sleep(self.poll)
+            result = self._artifact(run_id)
+        except _ApiError as exc:
+            return failed("github-api", str(exc))
+        finally:
+            # A run this call stopped watching, for whatever reason, is not left
+            # to use a runner for nothing.
+            if run_id is not None and not completed:
+                self._cancel(run_id)
 
-        deadline = started + self.timeout
-        while True:
-            status = self._api("GET", f"/repos/{self.repo}/actions/runs/{run_id}").json()
-            if status.get("status") == "completed":
-                break
-            if time.monotonic() > deadline:
-                self._api("POST", f"/repos/{self.repo}/actions/runs/{run_id}/cancel")
-                return _result(command, sha, patched, None, True, started, "")
-            time.sleep(self.poll)
-
-        result = self._artifact(run_id)
         if result is None:
             return failed("runner", f"run {run_id} ended {status.get('conclusion')} "
-                                    "without its result")
-        return _result(command, sha, patched, result.get("exit_code"),
-                       bool(result.get("timed_out")), started, result.get("output", ""))
+                                    "without a usable result")
+        return _result(command, sha, patched, result["exit_code"], result["timed_out"],
+                       started, result["output"])
 
     def _public(self, repo_url: str) -> bool:
         m = _PUBLIC_GITHUB.match(repo_url)
         if m is None:
             return False
-        r = self._api("GET", f"/repos/{m.group(1)}/{m.group(2)}")
-        return r.status_code == 200 and r.json().get("private") is False
+        try:
+            body = self._get_json(f"/repos/{m.group(1)}/{m.group(2)}")
+        except _ApiError:
+            return False
+        return body.get("private") is False
+
+    def _get_json(self, path: str, params: dict | None = None) -> dict:
+        try:
+            r = self._api("GET", path, params=params)
+        except httpx.HTTPError as exc:
+            raise _ApiError(f"GET {path}: {type(exc).__name__}") from None
+        if r.status_code != 200:
+            raise _ApiError(f"GET {path}: {r.status_code} {r.text[:200]}")
+        try:
+            body = r.json()
+        except ValueError:
+            raise _ApiError(f"GET {path}: answered something other than JSON") from None
+        if not isinstance(body, dict):
+            raise _ApiError(f"GET {path}: answered {type(body).__name__}, not an object")
+        return body
+
+    def _polled(self, path: str, params: dict | None = None) -> dict:
+        """A GET that rides out a bad gateway or a dropped connection, and gives
+        up after API_ERRORS_IN_A_ROW of them in a row."""
+        errors = 0
+        while True:
+            try:
+                return self._get_json(path, params)
+            except _ApiError:
+                errors += 1
+                if errors >= API_ERRORS_IN_A_ROW:
+                    raise
+                time.sleep(self.poll)
+
+    def _cancel(self, run_id: int) -> None:
+        with contextlib.suppress(httpx.HTTPError):
+            self._api("POST", f"/repos/{self.repo}/actions/runs/{run_id}/cancel")
 
     def _find(self, run_key: str) -> int | None:
         title = f"reproduce {run_key}"
         deadline = time.monotonic() + self.find_timeout
         while True:
-            runs = self._api("GET", f"/repos/{self.repo}/actions/workflows/{self.workflow}/runs",
-                             params={"event": "workflow_dispatch", "per_page": 30}).json()
-            for run in runs.get("workflow_runs", []):
-                if run.get("display_title") == title:
+            runs = self._polled(f"/repos/{self.repo}/actions/workflows/{self.workflow}/runs",
+                                {"event": "workflow_dispatch", "per_page": 30})
+            for run in runs.get("workflow_runs") or []:
+                if isinstance(run, dict) and run.get("display_title") == title:
                     return int(run["id"])
             if time.monotonic() > deadline:
                 return None
             time.sleep(self.poll)
 
     def _artifact(self, run_id: int) -> dict | None:
-        arts = self._api("GET", f"/repos/{self.repo}/actions/runs/{run_id}/artifacts").json()
-        art = next((a for a in arts.get("artifacts", []) if a.get("name") == "result"), None)
-        if art is None:
+        """The run's result, or None when there is none worth reading.
+
+        Untrusted code wrote it: the job runs a stranger's commands with
+        passwordless sudo, and a background process can rewrite `result.json`
+        before the upload step. So its size is checked before it is downloaded
+        and before it is unpacked, and its shape before it is believed.
+        """
+        arts = self._polled(f"/repos/{self.repo}/actions/runs/{run_id}/artifacts")
+        art = next((a for a in arts.get("artifacts") or []
+                    if isinstance(a, dict) and a.get("name") == "result"), None)
+        if art is None or not isinstance(art.get("size_in_bytes"), int):
             return None
-        r = self._api("GET", art["archive_download_url"].removeprefix(API))
-        if r.status_code in (301, 302, 303, 307, 308):
-            r = self.http.get(r.headers["Location"])  # signed storage URL: no token
-        if r.status_code != 200:
+        if art["size_in_bytes"] > MAX_ARTIFACT_BYTES:
             return None
-        with zipfile.ZipFile(io.BytesIO(r.content)) as z:
-            return dict(json.loads(z.read("result.json")))
+        try:
+            r = self._api("GET", str(art["archive_download_url"]).removeprefix(API))
+            if r.status_code in (301, 302, 303, 307, 308):
+                r = self.http.get(r.headers["Location"])  # signed storage URL: no token
+        except httpx.HTTPError as exc:
+            raise _ApiError(f"artifact download: {type(exc).__name__}") from None
+        if r.status_code != 200 or len(r.content) > MAX_ARTIFACT_BYTES:
+            return None
+        try:
+            with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+                if z.getinfo("result.json").file_size > MAX_RESULT_BYTES:
+                    return None
+                result = json.loads(z.read("result.json"))
+        except (zipfile.BadZipFile, KeyError, ValueError):
+            return None
+        return result if _well_formed(result) else None
+
+
+def _well_formed(result: object) -> bool:
+    if not isinstance(result, dict):
+        return False
+    code = result.get("exit_code")
+    return ((code is None or type(code) is int)
+            and type(result.get("timed_out")) is bool
+            and isinstance(result.get("output"), str))

@@ -29,7 +29,9 @@ Two more things came out of looking at what a reproduction actually runs:
   `permissions: {}`. The workflow is `sandbox/github/reproduce.yml`. The worker
   dispatches it with the inputs and a fresh id, finds the run by its
   `run-name`, waits up to 25 minutes, cancels it after that, and reads a
-  `result.json` artifact. Backend: `CI_TRIAGE_SANDBOX=gha`.
+  `result.json` artifact. That file is written by untrusted code, so it is
+  checked for size before it is downloaded and unpacked, and for shape before
+  it is believed. Backend: `CI_TRIAGE_SANDBOX=gha`.
 - **After the verdict only.** On the Temporal engine, a configured sandbox
   checks a verified regression or flaky verdict once it is given. The agent
   gets the sandbox as a tool only with `CI_TRIAGE_SANDBOX_TOOL=1`.
@@ -55,8 +57,17 @@ Two more things came out of looking at what a reproduction actually runs:
   need a token in the job.
 - Every reproduction's log is public, in the sandbox repository.
 - Each reproduction waits for a runner, about one to three minutes before the
-  step even starts. It runs after the verdict and nothing waits on it, so the
-  verdict is not delayed.
+  step even starts, and the run waits for the reproduction before it goes to
+  review or is posted: up to 25 minutes, usually a few. That is deliberate. A
+  reviewer then sees whether the failure happened again before approving.
+- "Reproduced" means the command failed again after the setup succeeded. It
+  does not check that it failed the same way: a missing service container, a
+  job-level `env:` or a different working directory can make it fail for
+  another reason. Checking the failure against the verdict's cited lines is
+  left for later.
+- Each setup step runs in a shell of its own from the checkout, as GitHub runs
+  it. Variables and PATH entries a step writes to `$GITHUB_ENV` and
+  `$GITHUB_PATH` reach the command; multi-line values do not.
 - Replaying setup steps from composite actions (scripts under
   `$GITHUB_ACTION_PATH`) fails, and is reported as a setup failure: honest, but
   no answer. Projects whose tools come from `uses:` steps (poetry,

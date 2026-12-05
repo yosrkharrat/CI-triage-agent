@@ -29,6 +29,7 @@ today.
 from __future__ import annotations
 
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -71,9 +72,19 @@ git -c advice.detachedHead=false checkout -q FETCH_HEAD || fail checkout
 if [ "${HAS_PATCH:-0}" = 1 ]; then
   git apply --whitespace=nowarn "$patch_file" || fail apply-patch
 fi
+# Steps hand PATH and variables on as GitHub's do: through these two files.
+export GITHUB_ENV="$WORK.github_env" GITHUB_PATH="$WORK.github_path"
+: > "$GITHUB_ENV"; : > "$GITHUB_PATH"
 if [ -n "${SETUP:-}" ]; then
   bash -e -o pipefail -c "$SETUP" || fail setup
 fi
+while IFS= read -r dir || [ -n "$dir" ]; do
+  if [ -n "$dir" ]; then PATH="$dir:$PATH"; fi
+done < "$GITHUB_PATH"
+export PATH
+while IFS= read -r pair || [ -n "$pair" ]; do
+  case "$pair" in *"<<"*) ;; *=*) export "$pair" ;; esac  # multi-line values: not replayed
+done < "$GITHUB_ENV"
 echo "::ci-triage::setup-ok"
 exec bash -e -o pipefail -c "$CI_COMMAND"
 """
@@ -384,6 +395,13 @@ def failing_step(raw_log: str) -> Step | None:
         if m := _SCRIPT_LINE.match(ln):
             script.append(m.group(1))
     return Step(title, "\n".join(script) if script else None)
+
+
+def setup_script(steps: list[str]) -> str:
+    """Setup steps as one script that runs each as GitHub does: in a shell of
+    its own, from the checkout, so an `exit 0` or a `cd` ends with its step.
+    A step that fails stops the rest."""
+    return "\n".join(f"bash -e -o pipefail -c {shlex.quote(step)}" for step in steps)
 
 
 def setup_steps(raw_log: str) -> list[str]:
