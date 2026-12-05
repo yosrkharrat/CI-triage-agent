@@ -287,7 +287,13 @@ def make_sandbox(backend: str, *, image: str | None = None) -> Sandbox:
         from ci_triage.cloudrun_sandbox import CloudRunJobSandbox
 
         return CloudRunJobSandbox.from_env()
-    raise ValueError(f"unknown sandbox backend {backend!r}: use 'docker', 'cloudrun' or 'local'")
+    if backend == "gha":
+        # A GitHub Actions run per reproduction, in a keyless repo (sandbox/github/).
+        from ci_triage.gha_sandbox import GitHubActionsSandbox
+
+        return GitHubActionsSandbox.from_env()
+    raise ValueError(
+        f"unknown sandbox backend {backend!r}: use 'docker', 'cloudrun', 'gha' or 'local'")
 
 
 # --------------------------------------------------------------------------
