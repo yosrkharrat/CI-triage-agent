@@ -26,6 +26,7 @@ from ci_triage.sandbox import (
     Reproduction,
     failing_step,
     make_sandbox,
+    setup_steps,
     try_patch,
 )
 
@@ -232,3 +233,68 @@ def test_a_log_without_an_error_has_no_failing_step():
 def test_render_names_the_commit_and_the_outcome():
     r = Reproduction("pytest", "a" * 40, True, 1, False, 3.2, "boom")
     assert "at aaaaaaaaaaaa with the patch: failed with exit code 1" in r.render()
+
+
+# -- setup: the failing job's earlier run steps ------------------------------
+
+
+def test_setup_runs_before_the_command(repo):
+    url, sha = repo
+    r = LocalSandbox().run(url, sha, "test -f made", setup="touch made")
+    assert r.passed
+
+
+def test_a_failing_setup_is_a_setup_failure_not_a_reproduction(repo):
+    """A missing tool or a failed install says nothing about the failure."""
+    url, sha = repo
+    r = LocalSandbox().run(url, sha, "bash check.sh", setup="exit 3")
+    assert r.setup_failed == "setup"
+    assert not r.ran
+
+
+def test_setup_steps_are_the_run_steps_before_the_failing_one():
+    log = "\n".join([
+        "2026-01-01T00:00:00.0000000Z ##[group]Run actions/checkout@v4",
+        "2026-01-01T00:00:00.0000000Z with:",
+        "2026-01-01T00:00:00.0000000Z ##[endgroup]",
+        "2026-01-01T00:00:01.0000000Z ##[group]Run pip install pytest",
+        "2026-01-01T00:00:01.0000000Z \x1b[36;1mpip install pytest\x1b[0m",
+        "2026-01-01T00:00:01.0000000Z shell: /usr/bin/bash -e {0}",
+        "2026-01-01T00:00:01.0000000Z ##[endgroup]",
+        "2026-01-01T00:00:05.0000000Z Successfully installed pytest",
+        "2026-01-01T00:00:06.0000000Z ##[group]Run pytest -v",
+        "2026-01-01T00:00:06.0000000Z \x1b[36;1mpytest -v\x1b[0m",
+        "2026-01-01T00:00:06.0000000Z ##[endgroup]",
+        "2026-01-01T00:00:09.0000000Z FAILED test_a.py::test_b",
+        "2026-01-01T00:00:09.0000000Z ##[error]Process completed with exit code 1.",
+    ])
+    assert setup_steps(log) == ["pip install pytest"]
+    assert setup_steps("no error here") == []
+
+
+def test_the_container_gets_the_setup():
+    rec = _Recorder()
+    DockerSandbox(runner=rec).run("https://github.com/o/r", "abc", "pytest", setup="pip install pytest")
+    [(argv, _)] = rec.calls
+    assert "SETUP=pip install pytest" in argv
+    assert argv[argv.index("SETUP=pip install pytest") - 1] == "-e"
+
+
+def test_a_command_that_is_not_found_is_not_a_reproduction(repo):
+    """Exit 127: the runner lacks a tool an earlier `uses:` step installed."""
+    url, sha = repo
+    r = LocalSandbox().run(url, sha, "definitely-not-a-command-xyz --version")
+    assert r.setup_failed == "command-not-found"
+    assert not r.ran
+
+
+LANGCHAIN = Path("fixtures/langchain__34503536672")
+
+
+@pytest.mark.skipif(not LANGCHAIN.exists(), reason="fixture not captured")
+def test_failing_setup_is_the_failed_jobs_earlier_run_steps():
+    from ci_triage.tools import TriageContext
+
+    ctx = TriageContext(LANGCHAIN)
+    assert ctx.failing_command() == "make test PYTEST_EXTRA=-q"
+    assert ctx.failing_setup() == "uv sync --group test --dev"

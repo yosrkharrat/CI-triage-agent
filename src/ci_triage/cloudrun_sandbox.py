@@ -63,7 +63,8 @@ class CloudRunJobSandbox:
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.token()}"}
 
-    def run(self, repo_url: str, sha: str, command: str, patch: str | None = None) -> Reproduction:
+    def run(self, repo_url: str, sha: str, command: str, patch: str | None = None,
+            setup: str = "") -> Reproduction:
         started = time.monotonic()
         patched = patch is not None
         if patch is not None and len(patch.encode()) > MAX_PATCH_BYTES:
@@ -75,6 +76,7 @@ class CloudRunJobSandbox:
             "SHA": sha,
             "CI_COMMAND": command,
             "HAS_PATCH": str(int(patched)),
+            "SETUP": setup,
             "PATCH_B64": base64.b64encode((patch or "").encode()).decode(),
             "CI_TRIAGE_SCRIPT": REPRO_SCRIPT,
             "RESULT_OBJECT": obj,

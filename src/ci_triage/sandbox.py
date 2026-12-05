@@ -50,6 +50,8 @@ OUTPUT_CHARS = 6_000
 TIMEOUT = 15 * 60
 
 SETUP_OK = "::ci-triage::setup-ok"
+#: bash's exit status for a command it could not find.
+COMMAND_NOT_FOUND = 127
 SETUP_FAILED = "::ci-triage::setup-failed "
 
 #: Everything a reproduction does, as one script. Inputs arrive as environment
@@ -68,6 +70,9 @@ git fetch -q --depth 1 "$REPO_URL" "$SHA" || fail fetch
 git -c advice.detachedHead=false checkout -q FETCH_HEAD || fail checkout
 if [ "${HAS_PATCH:-0}" = 1 ]; then
   git apply --whitespace=nowarn "$patch_file" || fail apply-patch
+fi
+if [ -n "${SETUP:-}" ]; then
+  bash -e -o pipefail -c "$SETUP" || fail setup
 fi
 echo "::ci-triage::setup-ok"
 exec bash -e -o pipefail -c "$CI_COMMAND"
@@ -133,6 +138,10 @@ def _result(
     if SETUP_OK not in raw and not timed_out:
         m = re.search(re.escape(SETUP_FAILED) + r"(\S+)", raw)
         setup_failed = m.group(1) if m else "unknown"
+    elif code == COMMAND_NOT_FOUND and not timed_out:
+        # The runner lacks a tool the job installed in a step that was not
+        # replayed (a `uses:` action). That says nothing about the failure.
+        setup_failed = "command-not-found"
     return Reproduction(
         command=command,
         sha=sha,
@@ -146,7 +155,8 @@ def _result(
 
 
 class Sandbox(Protocol):
-    def run(self, repo_url: str, sha: str, command: str, patch: str | None = None) -> Reproduction: ...
+    def run(self, repo_url: str, sha: str, command: str, patch: str | None = None,
+            setup: str = "") -> Reproduction: ...
 
     def describe(self) -> str: ...
 
@@ -174,7 +184,8 @@ class DockerSandbox:
     def describe(self) -> str:
         return f"docker:{self.image}"
 
-    def argv(self, name: str, repo_url: str, sha: str, command: str, has_patch: bool) -> list[str]:
+    def argv(self, name: str, repo_url: str, sha: str, command: str, has_patch: bool,
+             setup: str = "") -> list[str]:
         return [
             "docker", "run", "--rm", "-i", "--name", name,
             # Nothing the container does may reach back into the host.
@@ -194,19 +205,21 @@ class DockerSandbox:
             "-e", f"SHA={sha}",
             "-e", f"CI_COMMAND={command}",
             "-e", f"HAS_PATCH={int(has_patch)}",
+            "-e", f"SETUP={setup}",
             *self.extra_args,
             self.image,
             "bash", "-c", REPRO_SCRIPT,
         ]  # fmt: skip
 
-    def run(self, repo_url: str, sha: str, command: str, patch: str | None = None) -> Reproduction:
+    def run(self, repo_url: str, sha: str, command: str, patch: str | None = None,
+            setup: str = "") -> Reproduction:
         if shutil.which("docker") is None and self.runner is subprocess.run:
             raise RuntimeError("docker is not installed or not on PATH")
         name = f"ci-triage-{uuid.uuid4().hex[:12]}"
         started = time.monotonic()
         try:
             proc = self.runner(
-                self.argv(name, repo_url, sha, command, patch is not None),
+                self.argv(name, repo_url, sha, command, patch is not None, setup),
                 input=patch or "",
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -231,7 +244,8 @@ class LocalSandbox:
     def describe(self) -> str:
         return "local (unisolated)"
 
-    def run(self, repo_url: str, sha: str, command: str, patch: str | None = None) -> Reproduction:
+    def run(self, repo_url: str, sha: str, command: str, patch: str | None = None,
+            setup: str = "") -> Reproduction:
         started = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="ci-triage-") as tmp:
             env = {
@@ -242,6 +256,7 @@ class LocalSandbox:
                 "SHA": sha,
                 "CI_COMMAND": command,
                 "HAS_PATCH": str(int(patch is not None)),
+                "SETUP": setup,
                 # Commits made by a test have no identity configured.
                 "GIT_CONFIG_NOSYSTEM": "1",
             }
@@ -363,3 +378,31 @@ def failing_step(raw_log: str) -> Step | None:
         if m := _SCRIPT_LINE.match(ln):
             script.append(m.group(1))
     return Step(title, "\n".join(script) if script else None)
+
+
+def setup_steps(raw_log: str) -> list[str]:
+    """The scripts of the `run:` steps before the failing one, in order.
+
+    Replayed before the failing command, they install what it needs: a fresh
+    runner has no `pytest` until the job's own `pip install pytest` has run,
+    and a command that is not found is not a reproduction. `uses:` steps have
+    no script and are skipped; the sandbox provides what it can of those.
+    """
+    lines = [_TIMESTAMP.sub("", ln).rstrip("\r") for ln in raw_log.splitlines()]
+    error = next((i for i, ln in enumerate(lines) if ln.startswith("##[error]")), None)
+    if error is None:
+        return []
+    starts = [i for i in range(error + 1) if _RUN_GROUP.match(lines[i])]
+    if not starts:
+        return []
+    scripts: list[str] = []
+    for start in starts[:-1]:  # the last group before the error is the failing step
+        script = []
+        for ln in lines[start + 1 : error]:
+            if ln.startswith("##[endgroup]"):
+                break
+            if m := _SCRIPT_LINE.match(ln):
+                script.append(m.group(1))
+        if script:
+            scripts.append("\n".join(script))
+    return scripts
