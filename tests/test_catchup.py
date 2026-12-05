@@ -123,3 +123,72 @@ def test_catch_up_names_the_missing_permission(monkeypatch):
     result = CliRunner().invoke(cli.app, ["catch-up", "--repo", "o/r", "--hook-url", HOOK])
     assert result.exit_code == 1
     assert "Webhooks: read" in result.output
+
+
+def test_one_unreadable_delivery_does_not_drop_the_rest():
+    class Flaky(FakeGitHub):
+        def get_delivery(self, owner, repo, hook_id, delivery_id):
+            if delivery_id == 2:
+                raise GitHubError("not found: /repos/o/r/hooks/7/deliveries/2")
+            return super().get_delivery(owner, repo, hook_id, delivery_id)
+
+    post = Recorder()
+    report = catch_up(Flaky([_summary(1, "A"), _summary(2, "B"), _summary(3, "C")]),
+                      "o/r", HOOK, "s3cret", SINCE, post)
+    assert report.replayed == ["A", "C"]
+    assert report.failed == ["B"]
+
+
+def _cli(monkeypatch, client_factory):
+    from ci_triage import cli
+
+    monkeypatch.setattr(cli, "load_dotenv", lambda *a, **k: False)
+    monkeypatch.setattr(cli, "GitHubClient", client_factory)
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "s3cret")
+    return CliRunner().invoke(cli.app, ["catch-up", "--repo", "o/r", "--hook-url", HOOK])
+
+
+def test_a_403_from_github_names_the_missing_permission(monkeypatch):
+    from ci_triage.github import GitHubClient
+
+    def real_client_answering_403(token: str) -> GitHubClient:
+        client = GitHubClient(token)
+        client._client = httpx.Client(
+            base_url="https://api.github.com",
+            transport=httpx.MockTransport(lambda r: httpx.Response(403, json={"message": "nope"})))
+        return client
+
+    result = _cli(monkeypatch, real_client_answering_403)
+    assert result.exit_code == 1
+    assert "Webhooks: read" in result.output
+
+
+def test_github_unreachable_says_to_rerun_not_to_change_the_token(monkeypatch):
+    from ci_triage.github import GitHubUnavailable
+
+    class Offline:
+        def __init__(self, token: str):
+            pass
+
+        def find_hook(self, owner, repo, url):
+            raise GitHubUnavailable("GET /repos/o/r/hooks failed after 3 attempts: ConnectError")
+
+    result = _cli(monkeypatch, Offline)
+    assert result.exit_code == 1
+    assert "Webhooks: read" not in result.output
+    assert "ci-triage catch-up" in result.output
+
+
+def test_no_matching_hook_points_at_the_url_not_the_token(monkeypatch):
+    class NoHook:
+        def __init__(self, token: str):
+            pass
+
+        def find_hook(self, owner, repo, url):
+            return None
+
+    result = _cli(monkeypatch, NoHook)
+    assert result.exit_code == 1
+    assert "Webhooks: read" not in result.output
+    assert "CI_TRIAGE_SMEE_URL" in result.output

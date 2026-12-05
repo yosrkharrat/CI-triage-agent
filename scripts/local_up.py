@@ -3,7 +3,9 @@
 The Mac stand-in for `infra/azure` (ADR 0012), for as long as there is no cloud
 to deploy to. It starts, in order, each waiting for the one before:
 
-1. the Temporal dev server, its history in `.ci-triage/temporal.db`;
+1. the Temporal dev server, its history in `.ci-triage/temporal.db`, kept for
+   30 days (the dev server's own default is one day, after which a run would
+   vanish from `/runs` and a replayed webhook would triage it again);
 2. the webhook intake (`ci-triage serve --engine temporal`);
 3. the worker (`ci-triage worker`), one triage at a time;
 4. the smee client, which forwards GitHub's webhooks from a smee.io channel;
@@ -11,7 +13,7 @@ to deploy to. It starts, in order, each waiting for the one before:
 
 Everything listens on 127.0.0.1 only; GitHub reaches the intake through smee,
 never directly, so `/runs` is never on the internet. Each process logs to
-`.ci-triage/logs/<name>.log`. Ctrl-C stops everything, and so does any one
+`.ci-triage/logs/<name>.log`. Ctrl-C, or closing the terminal, stops everything, and so does any one
 long-running process exiting: a stack missing its worker would accept work and
 never do it. A failed catch-up is reported and the rest keeps running.
 """
@@ -34,6 +36,9 @@ TEMPORAL_PORT = 7233
 INTAKE_PORT = 8000
 INTAKE = f"http://127.0.0.1:{INTAKE_PORT}"
 REQUIRED = ("CI_TRIAGE_SMEE_URL", "CI_TRIAGE_WATCH_REPO")
+TEMPORAL_ADDRESS = f"127.0.0.1:{TEMPORAL_PORT}"
+LOCAL_TEMPORAL = {TEMPORAL_ADDRESS, f"localhost:{TEMPORAL_PORT}"}
+RETENTION = "30d"
 SMEE_CLIENT = "smee-client@5.0.0"
 
 
@@ -68,6 +73,9 @@ def plan(env: Mapping[str, str], venv_bin: Path) -> list[Proc]:
                           "--ip", "127.0.0.1", "--port", str(TEMPORAL_PORT),
                           "--db-filename", ".ci-triage/temporal.db", "--log-level", "warn"],
              ready=lambda: _listening(TEMPORAL_PORT)),
+        Proc("retention", ["temporal", "operator", "namespace", "update",
+                           "--retention", RETENTION, "--address", TEMPORAL_ADDRESS, "default"],
+             oneshot=True),
         Proc("intake", [cli, "serve", "--engine", "temporal",
                         "--host", "127.0.0.1", "--port", str(INTAKE_PORT)],
              ready=_healthy, note=f"verdicts at {INTAKE}/runs"),
@@ -81,23 +89,31 @@ def plan(env: Mapping[str, str], venv_bin: Path) -> list[Proc]:
 def preflight(env: Mapping[str, str], ports: Sequence[int] = (TEMPORAL_PORT, INTAKE_PORT)) -> list[str]:
     """What stops the stack from starting; empty when it can."""
     problems = [f"{name} is not set (add it to .env.local)" for name in REQUIRED if not env.get(name)]
+    if env.get("CI_TRIAGE_SANDBOX"):
+        # Reproductions run a stranger's code, and this Mac holds the keys.
+        problems.append("CI_TRIAGE_SANDBOX is set: reproductions must not run on this Mac; unset it")
+    if (address := env.get("TEMPORAL_ADDRESS")) and address not in LOCAL_TEMPORAL:
+        problems.append(f"TEMPORAL_ADDRESS is {address}, not this Mac's {TEMPORAL_ADDRESS}; unset it")
     problems += [f"port {port} is already in use" for port in ports if _listening(port)]
     return problems
 
 
 def _stop(running: dict[str, subprocess.Popen]) -> None:
+    # Every group, even one whose leader has exited: npx dies, node lives on.
     for p in running.values():
-        if p.poll() is None:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(p.pid, signal.SIGTERM)
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(p.pid, signal.SIGTERM)
     deadline = time.monotonic() + 10
     for p in running.values():
         try:
             p.wait(timeout=max(0.0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(p.pid, signal.SIGKILL)
             p.wait()
+    for p in running.values():
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(p.pid, signal.SIGKILL)
 
 
 def run(procs: list[Proc], log_dir: Path, ready_timeout: float = 30.0,
@@ -109,7 +125,10 @@ def run(procs: list[Proc], log_dir: Path, ready_timeout: float = 30.0,
     def on_signal(signum: int, _frame: object) -> None:
         stopping.append(signum)
 
-    previous = {s: signal.signal(s, on_signal) for s in (signal.SIGINT, signal.SIGTERM)}
+    # SIGHUP: closing the terminal. The children have their own sessions, so
+    # it reaches only this process, and left unhandled it orphans all of them.
+    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    previous = {s: signal.signal(s, on_signal) for s in signals}
     running: dict[str, subprocess.Popen] = {}
     oneshots: dict[str, subprocess.Popen] = {}
 

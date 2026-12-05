@@ -767,7 +767,8 @@ def catch_up_cmd(
     """
     load_dotenv(".env.local")
     load_dotenv(".env")
-    from ci_triage.catchup import catch_up
+    from ci_triage.catchup import NoHook, catch_up
+    from ci_triage.github import GitHubUnavailable, RateLimited
 
     repo = repo or os.environ.get("CI_TRIAGE_WATCH_REPO", "")
     hook_url = hook_url or os.environ.get("CI_TRIAGE_SMEE_URL", "")
@@ -784,6 +785,15 @@ def catch_up_cmd(
     since = datetime.now(UTC) - timedelta(hours=hours)
     try:
         report = catch_up(GitHubClient(_token()), repo, hook_url, secret, since, post)
+    except NoHook as exc:
+        console.print(f"[red]{exc}[/red]")
+        console.print("Check that the webhook's payload URL is exactly CI_TRIAGE_SMEE_URL.")
+        raise typer.Exit(1) from None
+    except (GitHubUnavailable, RateLimited, httpx.TransportError) as exc:
+        # Right after the Mac wakes, the network is often not back yet.
+        console.print(f"[red]GitHub did not answer:[/red] {exc}")
+        console.print("Nothing was lost; run `ci-triage catch-up` again in a minute.")
+        raise typer.Exit(1) from None
     except (GitHubError, httpx.HTTPStatusError) as exc:
         console.print(f"[red]could not read the webhook's deliveries:[/red] {exc}")
         console.print(f"The token needs [bold]Webhooks: read[/bold] on {repo} "

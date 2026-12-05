@@ -48,7 +48,11 @@ can host that, while the cloud question stays open.
 
 - Triages happen only while the Mac is awake and the stack is running. A
   closed laptop delays them; the catch-up recovers up to 24 hours by default,
-  further with `--hours`.
+  further with `--hours`, up to the three days or so GitHub keeps a webhook's
+  deliveries.
+- The dev server keeps closed workflows for one day by default. The
+  supervisor sets the namespace's retention to 30 days on every start, since
+  the duplicate guard and `/runs` both read that history.
 - The smee channel URL is a capability: whoever holds it can read deliveries
   from a public repo, and can send forged ones, which the intake rejects on
   the signature.

@@ -37,6 +37,11 @@ class HookReader(Protocol):
 Post = Callable[[bytes, dict[str, str]], httpx.Response]
 
 
+class NoHook(GitHubError):
+    """No webhook on the repo posts to the URL given: a configuration mistake,
+    not a missing permission."""
+
+
 @dataclass
 class CatchUpReport:
     """Delivery guids, by what the intake made of each replay."""
@@ -58,7 +63,7 @@ def catch_up(gh: HookReader, repo: str, hook_url: str, secret: str, since: datet
     owner, name = repo.split("/", 1)
     hook_id = gh.find_hook(owner, name, hook_url)
     if hook_id is None:
-        raise GitHubError(f"no webhook on {repo} points at {hook_url}")
+        raise NoHook(f"no webhook on {repo} points at {hook_url}")
 
     report = CatchUpReport()
     seen: set[str] = set()
@@ -69,7 +74,11 @@ def catch_up(gh: HookReader, repo: str, hook_url: str, secret: str, since: datet
         if guid in seen:  # a redelivery carries the guid of the first attempt
             continue
         seen.add(guid)
-        payload = gh.get_delivery(owner, name, hook_id, summary["id"])["request"]["payload"]
+        try:
+            payload = gh.get_delivery(owner, name, hook_id, summary["id"])["request"]["payload"]
+        except GitHubError:
+            report.failed.append(guid)  # the next catch-up tries it again
+            continue
         body = json.dumps(payload).encode()
         headers = {
             "Content-Type": "application/json",

@@ -44,17 +44,28 @@ Actions job), and comments on PRs (every verdict is a dry run).
 uv run python scripts/local_up.py     # starts everything; Ctrl-C stops everything
 ```
 
-It refuses to start if port 7233 or 8000 is taken (a stack already running) or
-if either variable above is missing. It then starts, in order: Temporal, the
-intake, the worker, the smee client, and `ci-triage catch-up` once. If any of
-the first four exits, it stops the rest and says which one, and where its log is.
+It refuses to start if port 7233 or 8000 is taken (a stack already running), if
+either variable above is missing, if `CI_TRIAGE_SANDBOX` is set (reproductions
+must not run here), or if `TEMPORAL_ADDRESS` points anywhere but this Mac. It
+then starts, in order: Temporal, a one-off that keeps its history for 30 days
+(the dev server's default is one day), the intake, the worker, the smee client,
+and `ci-triage catch-up` once. If any long-running one exits, it stops the rest
+and says which one, and where its log is. Ctrl-C or closing the terminal window
+stops everything.
+
+If it was killed outright (`kill -9`, a crash) and the next start says a port
+is in use, find what is left and stop it:
+`ps -axo pid,command | grep -E "temporal server|ci-triage|smee-client" | grep -v grep`.
 
 **After the laptop was closed:** smee keeps nothing for a client that is not
 connected, and GitHub still records those deliveries as delivered (smee
 answered). The catch-up reads the last 24 hours of the webhook's deliveries
 from GitHub and replays each failed-run event to the intake, signed with the
 webhook secret. Runs already triaged come back as duplicates and change
-nothing. To look further back: `uv run ci-triage catch-up --hours 72`.
+nothing. To look further back: `uv run ci-triage catch-up --hours 72`. GitHub
+keeps a webhook's deliveries for about three days, so a laptop closed for
+longer than that loses what came before. If GitHub is not reachable yet (just
+after waking), the catch-up says so; run it again once the network is back.
 
 ## Reading verdicts
 
@@ -69,9 +80,10 @@ typing it.
 ## What to check
 
 - **Logs:** `.ci-triage/logs/{temporal,intake,worker,smee,catch-up}.log`.
-- **State:** Temporal's history is `.ci-triage/temporal.db`; captures are under
-  `.ci-triage/runs/`. Deleting the database forgets which runs were triaged, so
-  the next catch-up triages the last 24 hours again.
+- **State:** Temporal's history is `.ci-triage/temporal.db`, kept 30 days;
+  captures are under `.ci-triage/runs/`. A run older than that leaves `/runs`.
+  Deleting the database forgets which runs were triaged, so the next catch-up
+  triages the last 24 hours again.
 - **Model quota:** the default model is on Groq's free tier, about ten triages
   a day, and its 8k-token per-request cap is too small for some large runs.
   A run that hits the quota waits and retries; one over the cap fails.
