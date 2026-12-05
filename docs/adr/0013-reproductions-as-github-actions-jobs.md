@@ -16,7 +16,7 @@ Two more things came out of looking at what a reproduction actually runs:
 
 - It ran only the failed step's script. A fresh machine has none of what the
   job's earlier steps installed, so `pytest -v` fails with "command not found",
-  and that was counted as reproduced. Of the 43 captured runs, 36 have a
+  and that was counted as reproduced. Of the 43 captured runs, 39 have a
   failing `run:` step, and most of those need earlier steps to have run.
 - The agent could also call the sandbox while diagnosing. Each try costs model
   requests, and the free tier already ends some runs at the 12-request budget
