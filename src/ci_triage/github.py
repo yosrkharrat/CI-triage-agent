@@ -457,6 +457,37 @@ class GitHubClient:
         ).json()
         return [int(p["number"]) for p in pulls]
 
+    # -- a repo webhook's stored deliveries (the catch-up after a sleep) ------
+
+    def find_hook(self, owner: str, repo: str, url: str) -> int | None:
+        """The id of the repo webhook that posts to `url`, if there is one."""
+        for hook in self._get(f"/repos/{owner}/{repo}/hooks").json():
+            if hook.get("config", {}).get("url") == url:
+                return int(hook["id"])
+        return None
+
+    def list_deliveries(self, owner: str, repo: str, hook_id: int, since: datetime) -> list[dict]:
+        """The hook's delivery summaries since `since`, newest first.
+
+        GitHub pages these by cursor, newest first, so the walk stops at the
+        first one older than the cutoff instead of reading the whole history.
+        """
+        out: list[dict] = []
+        url: str | None = f"/repos/{owner}/{repo}/hooks/{hook_id}/deliveries"
+        params: dict | None = {"per_page": 100}
+        while url:
+            r = self._get(url, params=params)
+            for item in r.json():
+                if datetime.fromisoformat(item["delivered_at"]) < since:
+                    return out
+                out.append(item)
+            url, params = r.links.get("next", {}).get("url"), None
+        return out
+
+    def get_delivery(self, owner: str, repo: str, hook_id: int, delivery_id: int) -> dict:
+        """One delivery in full; what GitHub sent is at `["request"]["payload"]`."""
+        return self._get(f"/repos/{owner}/{repo}/hooks/{hook_id}/deliveries/{delivery_id}").json()
+
 
 # --------------------------------------------------------------------------
 # GitHub App authentication
