@@ -14,8 +14,9 @@ directly: the smee client holds an outbound connection to smee.io and replays
 each webhook to the intake, so `/runs` (no login unless a review token is set)
 is not on the internet.
 
-Not running here: reproductions (the sandbox; off until it can run as a GitHub
-Actions job), and comments on PRs (every verdict is a dry run).
+Not running here: comments on PRs (every verdict is a dry run). Reproductions
+never run on the Mac; with the setup below they run as GitHub Actions jobs in a
+keyless repository ([ADR 0013](../../docs/adr/0013-reproductions-as-github-actions-jobs.md)).
 
 ## One-time setup
 
@@ -45,8 +46,9 @@ uv run python scripts/local_up.py     # starts everything; Ctrl-C stops everythi
 ```
 
 It refuses to start if port 7233 or 8000 is taken (a stack already running), if
-either variable above is missing, if `CI_TRIAGE_SANDBOX` is set (reproductions
-must not run here), or if `TEMPORAL_ADDRESS` points anywhere but this Mac. It
+either variable above is missing, if `CI_TRIAGE_SANDBOX` is set to anything
+but `gha` (reproductions must not run here) or is `gha` without
+`CI_TRIAGE_SANDBOX_REPO`, or if `TEMPORAL_ADDRESS` points anywhere but this Mac. It
 then starts, in order: Temporal, a one-off that keeps its history for 30 days
 (the dev server's default is one day), the intake, the worker, the smee client,
 and `ci-triage catch-up` once. If any long-running one exits, it stops the rest
@@ -67,6 +69,29 @@ keeps a webhook's deliveries for about three days, so a laptop closed for
 longer than that loses what came before. If GitHub is not reachable yet (just
 after waking), the catch-up says so; run it again once the network is back.
 
+## Reproductions
+
+Optional. A verified `regression` or `flaky` verdict is then checked: the
+failed job's earlier `run:` steps and the failed step are run again at the
+commit, as one run of a GitHub Actions workflow in a separate public repository
+that holds no secrets.
+
+1. Create the repository from [`sandbox/github/`](../../sandbox/github/README.md):
+   public, `reproduce.yml` at `.github/workflows/`, nothing else.
+2. Add to `.env.local`:
+
+   ```
+   CI_TRIAGE_SANDBOX=gha
+   CI_TRIAGE_SANDBOX_REPO=<owner>/ci-triage-sandbox
+   ```
+
+The run waits for it before going to review, usually a few minutes (up to 25),
+so a reviewer sees the result. `/runs/<owner>/<repo>/<run>/<attempt>` shows it
+under `reproduction`: `reproduced` (the command failed again; not necessarily
+the same way), not reproduced (it passed), or why it could not run (`setup
+failed at setup`, `command-not-found`, `private-repo`, `github-api`, a timeout). Each run's log is public, in the sandbox
+repository's Actions tab. Only public repositories can be reproduced.
+
 ## Reading verdicts
 
 ```bash
@@ -79,7 +104,7 @@ typing it.
 
 ## What to check
 
-- **Logs:** `.ci-triage/logs/{temporal,intake,worker,smee,catch-up}.log`.
+- **Logs:** `.ci-triage/logs/{temporal,retention,intake,worker,smee,catch-up}.log`.
 - **State:** Temporal's history is `.ci-triage/temporal.db`, kept 30 days;
   captures are under `.ci-triage/runs/`. A run older than that leaves `/runs`.
   Deleting the database forgets which runs were triaged, so the next catch-up

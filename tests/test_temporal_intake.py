@@ -122,3 +122,23 @@ def test_delegation_is_refused_rather_than_silently_dropped() -> None:
     settings = Settings(webhook_secret=SECRET, delegate="review")
     with pytest.raises(RuntimeError, match="SQLite engine"):
         create_app(settings, client=FakeTemporal())  # type: ignore[arg-type]
+
+
+def test_a_sandbox_reproduces_after_the_verdict_but_is_no_agent_tool():
+    from ci_triage.temporal.intake import options
+
+    gha = Settings(webhook_secret=SECRET, sandbox="gha")
+    assert options(gha).reproduce is True
+    assert options(gha).sandbox is False
+    tool = Settings(webhook_secret=SECRET, sandbox="gha", sandbox_tool=True)
+    assert options(tool).sandbox is True
+    none = Settings(webhook_secret=SECRET)
+    assert (options(none).reproduce, options(none).sandbox) == (False, False)
+
+
+def test_the_agent_tool_setting_reads_from_the_environment(monkeypatch):
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", SECRET)
+    monkeypatch.setenv("CI_TRIAGE_SANDBOX_TOOL", "1")
+    assert Settings.from_env().sandbox_tool is True
+    monkeypatch.delenv("CI_TRIAGE_SANDBOX_TOOL")
+    assert Settings.from_env().sandbox_tool is False

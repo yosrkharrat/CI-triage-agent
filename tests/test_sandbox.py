@@ -26,6 +26,7 @@ from ci_triage.sandbox import (
     Reproduction,
     failing_step,
     make_sandbox,
+    setup_steps,
     try_patch,
 )
 
@@ -37,25 +38,6 @@ FIX = """\
 -exit 1
 +exit 0
 """
-
-
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
-        cwd=repo, check=True, capture_output=True, text=True,
-    ).stdout.strip()  # fmt: skip
-
-
-@pytest.fixture
-def repo(tmp_path: Path) -> tuple[str, str]:
-    """A repository whose one check fails. Returns its URL and head commit."""
-    root = tmp_path / "origin"
-    root.mkdir()
-    _git(root, "init", "-q")
-    (root / "check.sh").write_text("echo checking\nexit 1\n")
-    _git(root, "add", ".")
-    _git(root, "commit", "-qm", "a failing check")
-    return f"file://{root}", _git(root, "rev-parse", "HEAD")
 
 
 # -- the script, for real ---------------------------------------------------
@@ -232,3 +214,112 @@ def test_a_log_without_an_error_has_no_failing_step():
 def test_render_names_the_commit_and_the_outcome():
     r = Reproduction("pytest", "a" * 40, True, 1, False, 3.2, "boom")
     assert "at aaaaaaaaaaaa with the patch: failed with exit code 1" in r.render()
+
+
+# -- setup: the failing job's earlier run steps ------------------------------
+
+
+def test_setup_runs_before_the_command(repo):
+    url, sha = repo
+    r = LocalSandbox().run(url, sha, "test -f made", setup="touch made")
+    assert r.passed
+
+
+def test_a_failing_setup_is_a_setup_failure_not_a_reproduction(repo):
+    """A missing tool or a failed install says nothing about the failure."""
+    url, sha = repo
+    r = LocalSandbox().run(url, sha, "bash check.sh", setup="exit 3")
+    assert r.setup_failed == "setup"
+    assert not r.ran
+
+
+def test_setup_steps_are_the_run_steps_before_the_failing_one():
+    log = "\n".join([
+        "2026-01-01T00:00:00.0000000Z ##[group]Run actions/checkout@v4",
+        "2026-01-01T00:00:00.0000000Z with:",
+        "2026-01-01T00:00:00.0000000Z ##[endgroup]",
+        "2026-01-01T00:00:01.0000000Z ##[group]Run pip install pytest",
+        "2026-01-01T00:00:01.0000000Z \x1b[36;1mpip install pytest\x1b[0m",
+        "2026-01-01T00:00:01.0000000Z shell: /usr/bin/bash -e {0}",
+        "2026-01-01T00:00:01.0000000Z ##[endgroup]",
+        "2026-01-01T00:00:05.0000000Z Successfully installed pytest",
+        "2026-01-01T00:00:06.0000000Z ##[group]Run pytest -v",
+        "2026-01-01T00:00:06.0000000Z \x1b[36;1mpytest -v\x1b[0m",
+        "2026-01-01T00:00:06.0000000Z ##[endgroup]",
+        "2026-01-01T00:00:09.0000000Z FAILED test_a.py::test_b",
+        "2026-01-01T00:00:09.0000000Z ##[error]Process completed with exit code 1.",
+    ])
+    assert setup_steps(log) == ["pip install pytest"]
+    assert setup_steps("no error here") == []
+
+
+def test_the_container_gets_the_setup():
+    rec = _Recorder()
+    DockerSandbox(runner=rec).run("https://github.com/o/r", "abc", "pytest", setup="pip install pytest")
+    [(argv, _)] = rec.calls
+    assert "SETUP=pip install pytest" in argv
+    assert argv[argv.index("SETUP=pip install pytest") - 1] == "-e"
+
+
+def test_a_command_that_is_not_found_is_not_a_reproduction(repo):
+    """Exit 127: the runner lacks a tool an earlier `uses:` step installed."""
+    url, sha = repo
+    r = LocalSandbox().run(url, sha, "definitely-not-a-command-xyz --version")
+    assert r.setup_failed == "command-not-found"
+    assert not r.ran
+
+
+LANGCHAIN = Path("fixtures/langchain__34503536672")
+
+
+@pytest.mark.skipif(not (LANGCHAIN / "run.json").exists(), reason="fixture not captured")
+def test_failing_setup_is_the_failed_jobs_earlier_run_steps():
+    from ci_triage.tools import TriageContext
+
+    ctx = TriageContext(LANGCHAIN)
+    assert ctx.failing_command() == "make test PYTEST_EXTRA=-q"
+    from ci_triage.sandbox import setup_script
+
+    assert ctx.failing_setup() == setup_script(["uv sync --group test --dev"])
+
+
+# -- each setup step as GitHub runs it ---------------------------------------
+
+
+def test_an_early_exit_in_one_setup_step_does_not_skip_the_next(repo):
+    """`exit 0` is how a step says "nothing to do here", not "stop the job"."""
+    from ci_triage.sandbox import setup_script
+
+    url, sha = repo
+    setup = setup_script(["exit 0", "touch made"])
+    assert LocalSandbox().run(url, sha, "test -f made", setup=setup).passed
+
+
+def test_a_cd_in_one_setup_step_does_not_move_the_next(repo):
+    from ci_triage.sandbox import setup_script
+
+    url, sha = repo
+    setup = setup_script(["mkdir -p sub && cd sub", "touch made"])
+    assert LocalSandbox().run(url, sha, "test -f made", setup=setup).passed
+
+
+def test_github_env_written_by_setup_reaches_the_command(repo):
+    from ci_triage.sandbox import setup_script
+
+    url, sha = repo
+    setup = setup_script(['echo "GREETING=hello there" >> "$GITHUB_ENV"'])
+    r = LocalSandbox().run(url, sha, 'test "$GREETING" = "hello there"', setup=setup)
+    assert r.passed, r.output
+
+
+def test_github_path_written_by_setup_reaches_the_command(repo):
+    from ci_triage.sandbox import setup_script
+
+    url, sha = repo
+    setup = setup_script([
+        "mkdir -p tools && printf '#!/bin/sh\\necho from-tool\\n' > tools/mytool && chmod +x tools/mytool",
+        'echo "$PWD/tools" >> "$GITHUB_PATH"',
+    ])
+    r = LocalSandbox().run(url, sha, "mytool", setup=setup)
+    assert r.passed, r.output
+    assert "from-tool" in r.output

@@ -89,9 +89,14 @@ def plan(env: Mapping[str, str], venv_bin: Path) -> list[Proc]:
 def preflight(env: Mapping[str, str], ports: Sequence[int] = (TEMPORAL_PORT, INTAKE_PORT)) -> list[str]:
     """What stops the stack from starting; empty when it can."""
     problems = [f"{name} is not set (add it to .env.local)" for name in REQUIRED if not env.get(name)]
-    if env.get("CI_TRIAGE_SANDBOX"):
+    sandbox = env.get("CI_TRIAGE_SANDBOX")
+    if sandbox and sandbox != "gha":
         # Reproductions run a stranger's code, and this Mac holds the keys.
-        problems.append("CI_TRIAGE_SANDBOX is set: reproductions must not run on this Mac; unset it")
+        # Only the GitHub Actions backend runs them somewhere else.
+        problems.append(f"CI_TRIAGE_SANDBOX={sandbox} would run reproductions on this Mac; "
+                        "use gha or unset it")
+    if sandbox == "gha" and not env.get("CI_TRIAGE_SANDBOX_REPO"):
+        problems.append("CI_TRIAGE_SANDBOX=gha needs CI_TRIAGE_SANDBOX_REPO (owner/name)")
     if (address := env.get("TEMPORAL_ADDRESS")) and address not in LOCAL_TEMPORAL:
         problems.append(f"TEMPORAL_ADDRESS is {address}, not this Mac's {TEMPORAL_ADDRESS}; unset it")
     problems += [f"port {port} is already in use" for port in ports if _listening(port)]

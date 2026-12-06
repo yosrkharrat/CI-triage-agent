@@ -155,10 +155,14 @@ class Activities:
         command = req.command or ctx.failing_command()
         if not command:
             return Reproduction(ran=False, summary="the failing step ran an action, not a script")
+        # The failing job's earlier steps, replayed first: they install what
+        # the failing command needs. Only for the job's own failing command.
+        setup = "" if req.command else ctx.failing_setup()
         sandbox = make_sandbox(s.sandbox, image=s.sandbox_image)
         run = req.capture.run
         r = await _with_heartbeat(lambda: sandbox.run(
-            f"https://github.com/{run.repository.full_name}", run.head_sha, command))
+            f"https://github.com/{run.repository.full_name}", run.head_sha, command,
+            setup=setup))
         return Reproduction(ran=r.ran, reproduced=r.ran and not r.passed, summary=r.outcome())
 
     @activity.defn(name="find_pulls")

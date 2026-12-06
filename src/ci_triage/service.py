@@ -130,6 +130,10 @@ class Settings:
     #: default: it runs a stranger's code, if contained, on this machine.
     sandbox: str | None = None
     sandbox_image: str | None = None
+    #: On the Temporal engine, the sandbox checks a verdict after it is given;
+    #: this also hands it to the agent as a tool while it diagnoses, which
+    #: spends model requests on every run.
+    sandbox_tool: bool = False
     #: Hand an eligible regression to Claude: `off`, `review` (a person
     #: approves each one) or `auto`. Off by default: it gives an agent write
     #: access to a branch of the repository.
@@ -168,6 +172,7 @@ class Settings:
             review_token=os.environ.get("CI_TRIAGE_REVIEW_TOKEN") or None,
             sandbox=os.environ.get("CI_TRIAGE_SANDBOX") or None,
             sandbox_image=os.environ.get("CI_TRIAGE_SANDBOX_IMAGE") or None,
+            sandbox_tool=os.environ.get("CI_TRIAGE_SANDBOX_TOOL", "").lower() in {"1", "true", "yes"},
             delegate=delegate,
             delegate_attempts=int(os.environ.get("CI_TRIAGE_DELEGATE_ATTEMPTS") or 2),
             delegate_deadline=timedelta(

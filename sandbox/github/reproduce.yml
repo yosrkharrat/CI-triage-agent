@@ -1,0 +1,85 @@
+# Reproduces one failed CI step at one commit, for ci-triage.
+#
+# Lives in its own public repository, which holds no secrets and never will
+# (see README.md). ci-triage dispatches it once per reproduction and reads back
+# `result.json`. The code it runs is a stranger's, and the command may have been
+# chosen by a model: this job's token can do nothing (`permissions: {}`), and
+# nothing it could steal exists in this repository.
+name: reproduce
+run-name: reproduce ${{ inputs.id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      id: {description: "ci-triage's id for this reproduction", required: true, type: string}
+      repo_url: {description: "public https://github.com/ repository", required: true, type: string}
+      sha: {description: "commit to reproduce at", required: true, type: string}
+      setup: {description: "the failed job's earlier run steps", required: false, type: string}
+      command: {description: "the failed step's script", required: true, type: string}
+      patch_b64: {description: "a patch to apply first, base64", required: false, type: string}
+      script: {description: "ci_triage.sandbox.REPRO_SCRIPT", required: true, type: string}
+
+permissions: {}
+
+jobs:
+  reproduce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Provided before anything untrusted runs: most failed jobs set Python up
+      # with a `uses:` step, which is not replayed.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Reproduce
+        # Every input arrives as data in the environment, never spliced into
+        # this script, so no input can rewrite the steps around it.
+        env:
+          REPO_URL: ${{ inputs.repo_url }}
+          SHA: ${{ inputs.sha }}
+          SETUP: ${{ inputs.setup }}
+          CI_COMMAND: ${{ inputs.command }}
+          PATCH_B64: ${{ inputs.patch_b64 }}
+          CI_TRIAGE_SCRIPT: ${{ inputs.script }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, subprocess
+
+          TIMEOUT = 840        # well inside the job's 20 minutes, so a timeout is still reported
+          OUTPUT_CHARS = 60_000
+
+          def clip(output):
+              # The tail, with the script's own markers kept in front: setup-ok is
+              # printed before the command, whose output could push it out.
+              if len(output) <= OUTPUT_CHARS:
+                  return output
+              markers = [ln for ln in output[:-OUTPUT_CHARS].splitlines()
+                         if ln.startswith("::ci-triage::")]
+              return "\n".join([*markers, output[-OUTPUT_CHARS:]])
+
+          script = os.environ["CI_TRIAGE_SCRIPT"]
+          patch_b64 = os.environ.get("PATCH_B64", "")
+          patch = base64.b64decode(patch_b64).decode() if patch_b64 else ""
+          env = {k: v for k, v in os.environ.items() if k not in {"CI_TRIAGE_SCRIPT", "PATCH_B64"}}
+          env["WORK"] = os.path.join(os.environ["RUNNER_TEMP"], "work")
+          env["HAS_PATCH"] = "1" if patch_b64 else "0"
+          try:
+              proc = subprocess.run(["bash", "-c", script], input=patch, env=env, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    errors="replace", timeout=TIMEOUT)
+              result = {"exit_code": proc.returncode, "timed_out": False, "output": clip(proc.stdout)}
+          except subprocess.TimeoutExpired as exc:
+              out = exc.output if isinstance(exc.output, str) else (exc.output or b"").decode(errors="replace")
+              result = {"exit_code": None, "timed_out": True, "output": clip(out)}
+          with open("result.json", "w") as f:
+              json.dump(result, f)
+          print(result["output"][-4000:])
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result
+          path: result.json
+          retention-days: 1

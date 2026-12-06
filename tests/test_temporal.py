@@ -71,6 +71,8 @@ class Stubs:
         self.diagnose_errors = list(diagnose_errors or [])
         self.diagnose_calls = 0
         self.reproduce_error = reproduce_error
+        self.reproduce_calls = 0
+        self.diagnose_sandbox: list[bool] = []
         self.posts: list[PostRequest] = []
 
     @activity.defn(name="capture")
@@ -80,6 +82,7 @@ class Stubs:
     @activity.defn(name="diagnose")
     async def diagnose(self, req: DiagnoseRequest) -> Diagnosis:
         self.diagnose_calls += 1
+        self.diagnose_sandbox.append(req.sandbox)
         if self.diagnose_errors:
             f = self.diagnose_errors.pop(0)
             raise ApplicationError(str(f), f, type=f.kind.value, non_retryable=not f.retryable,
@@ -95,6 +98,7 @@ class Stubs:
 
     @activity.defn(name="reproduce")
     async def reproduce(self, req: ReproduceRequest) -> Reproduction:
+        self.reproduce_calls += 1
         if f := self.reproduce_error:
             raise ApplicationError(str(f), f, type=f.kind.value, non_retryable=True)
         return Reproduction(ran=False)
@@ -237,6 +241,21 @@ def test_a_sandbox_that_fails_does_not_lose_the_diagnosis(env) -> None:  # type:
     assert state.status is Status.POSTED and len(stubs.posts) == 1
     assert state.reproduction is None
     assert state.failure is not None and state.failure.kind is FailureKind.GITHUB_DENIED
+
+
+def test_reproduces_after_the_verdict_without_giving_the_agent_the_sandbox(env) -> None:  # type: ignore[no-untyped-def]
+    stubs = Stubs(verdict(category="regression"))
+
+    async def go(client: Client) -> RunState:
+        opts = OPTS.model_copy(update={"reproduce": True, "sandbox": False})
+        worker, handle = await start(client, stubs, opts, ref())
+        async with worker:
+            return await handle.result()
+
+    state = run_in(env, go)
+    assert stubs.reproduce_calls == 1
+    assert stubs.diagnose_sandbox == [False]
+    assert state.reproduction is not None
 
 
 def test_a_quota_is_waited_out_for_as_long_as_the_provider_said(env) -> None:  # type: ignore[no-untyped-def]

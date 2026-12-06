@@ -125,7 +125,11 @@ class TriageOptions(BaseModel):
 
     model: str
     post_comments: bool = False
+    #: The agent may run commands in the sandbox while it diagnoses.
     sandbox: bool = False
+    #: The verdict is checked by a reproduction in the sandbox, after it is
+    #: given. Spends no model requests, unlike the agent's tool.
+    reproduce: bool = False
     #: How long a verdict waits for a person before it is closed unreviewed.
     review_timeout: timedelta = timedelta(days=7)
 

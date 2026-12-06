@@ -38,9 +38,11 @@ def test_runs_the_job_with_the_script_and_reads_its_result() -> None:
         return httpx.Response(200, text=json.dumps({"exit_code": 1, "timed_out": False,
                                                     "output": out}))
 
-    r = sandbox(handler).run("https://github.com/a/b", "abc123", "pytest", patch="diff --git")
+    r = sandbox(handler).run("https://github.com/a/b", "abc123", "pytest", patch="diff --git",
+                             setup="pip install pytest")
     assert seen["CI_TRIAGE_SCRIPT"] == REPRO_SCRIPT
     assert (seen["SHA"], seen["CI_COMMAND"], seen["HAS_PATCH"]) == ("abc123", "pytest", "1")
+    assert seen["SETUP"] == "pip install pytest"
     assert base64.b64decode(seen["PATCH_B64"]).decode() == "diff --git"
     assert r.ran and not r.passed and r.exit_code == 1 and r.patched
     assert "test_y" in r.output

@@ -18,3 +18,4 @@ stays.
 | [0009](0009-keyless-deploys.md) | CI reaches GCP through workload identity federation only | accepted, not yet applied |
 | [0010](0010-free-tier-default.md) | The free tier is the default shape; the managed shape is a switch | accepted, not yet applied |
 | [0012](0012-run-on-the-mac-until-a-cloud-is-available.md) | Run on the owner's Mac until a cloud is available (0011, Azure, is on the `azure-deploy` branch) | accepted |
+| [0013](0013-reproductions-as-github-actions-jobs.md) | Reproductions run as GitHub Actions jobs, after the verdict only | accepted |

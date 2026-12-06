@@ -596,6 +596,21 @@ class TriageContext:
                 return step.script
         return None
 
+    def failing_setup(self) -> str:
+        """The `run:` steps before the failing one, in the job `failing_command`
+        reads: what to replay so the failing command finds what it needs."""
+        from ci_triage.sandbox import failing_step, setup_script, setup_steps
+
+        for job in self.failed_jobs:
+            log = log_path_for_job(self.fixture, job)
+            if log is None:
+                continue
+            raw = log.read_text(encoding="utf-8", errors="replace")
+            step = failing_step(raw)
+            if step is not None and step.script:
+                return setup_script(setup_steps(raw))
+        return ""
+
     def reproduce(self, command: str, patch: str | None = None) -> str:
         """Run `command` at the run's commit in the sandbox, patched or not."""
         if self.sandbox is None:
