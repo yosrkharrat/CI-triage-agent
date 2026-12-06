@@ -272,7 +272,7 @@ def test_a_command_that_is_not_found_is_not_a_reproduction(repo):
 LANGCHAIN = Path("fixtures/langchain__34503536672")
 
 
-@pytest.mark.skipif(not LANGCHAIN.exists(), reason="fixture not captured")
+@pytest.mark.skipif(not (LANGCHAIN / "run.json").exists(), reason="fixture not captured")
 def test_failing_setup_is_the_failed_jobs_earlier_run_steps():
     from ci_triage.tools import TriageContext
 
