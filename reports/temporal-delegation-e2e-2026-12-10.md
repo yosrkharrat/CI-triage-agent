@@ -66,3 +66,45 @@ into a signal.
 Also seen, working as designed: the delegation's one PR comment moved from
 "handed to Claude" to "fix ready" by editing, and the provider outage cost
 time, not the run.
+
+## Second run, after the patch trial was fixed
+
+The same stack, restarted on `main` once the setup replay had merged, on
+[#13](https://github.com/yosrkharrat/ci-triage-demo/pull/13): a PR that caps
+discounts at half the subtotal with `max` where it means `min`, so every total
+takes the full cap. Two existing tests and the new one fail.
+
+| PR | diagnosis | outcome | attempts |
+| --- | --- | --- | --- |
+| [#13](https://github.com/yosrkharrat/ci-triage-demo/pull/13) | regression, posted automatically; the sandbox reproduced the failure | **fixed**: draft [#14](https://github.com/yosrkharrat/ci-triage-demo/pull/14), CI green, guard clean, and the sandbox confirmed the patch | 1 |
+
+Claude's commit, `claude[bot]`:
+
+```diff
+-        discount = max(discount, MAX_DISCOUNT)
++        discount = min(discount, MAX_DISCOUNT)
+```
+
+| time (UTC) | what |
+| --- | --- |
+| 20:12:30 | PR #13 opened |
+| 20:12:53 | CI's failure reached the intake; capture, then diagnose |
+| 20:14:53 | verdict verified; the sandbox reproduced the failure |
+| 20:15:09 | delegation started; diagnosis posted, approved by `ci-triage[auto]` |
+| 20:15:59 | planner hit a Gemini 503; delegated without a plan |
+| 20:16:09 | brief dispatched |
+| 20:16:54 | Claude had pushed; draft PR #14 opened |
+| 20:18:09 | CI on the fix branch judged: fixed |
+
+Five and a half minutes from the PR to the verdict.
+
+**The patch trial now runs.** The "fix ready" note says *"sandbox: reproduced,
+and the patch fixes it"*: the sandbox replayed `pip install pytest`, saw the
+failure at the PR's commit, and saw it pass with Claude's patch. That is a
+check independent of the repository's CI, and nothing was left for a reviewer
+to look at.
+
+**Found and fixed:** a planner failure lost its reason on the Temporal engine.
+The SQLite engine records "the planner failed: …" in `plan_checks`, which the
+dashboard shows; the Temporal activity returned the reason without the checks,
+so the delegation recorded neither. It now returns them in the SQLite shape.

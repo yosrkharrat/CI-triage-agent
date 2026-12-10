@@ -254,8 +254,13 @@ class Activities:
             except Exception as exc:
                 log.warning("%s: the planner failed, delegating without a plan: %s",
                             req.workflow_id, exc)
-                return PlanOutcome(
-                    dropped=f"the planner failed: {type(exc).__name__}: {exc}"[:500])
+                from ci_triage.planner import PlanResult
+
+                # Shaped as the SQLite engine records it, so the reason reaches
+                # `plan_checks`, which the dashboard shows.
+                failed = PlanResult(
+                    None, dropped=f"the planner failed: {type(exc).__name__}: {exc}"[:500])
+                return PlanOutcome(checks=failed.checks_json(), dropped=failed.dropped)
             return PlanOutcome(plan=planned.plan if planned.usable else None,
                                checks=planned.checks_json(), dropped=planned.dropped)
 
