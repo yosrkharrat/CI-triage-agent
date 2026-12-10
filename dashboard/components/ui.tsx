@@ -1,3 +1,5 @@
+import Image from "next/image";
+
 import type { Category, DelegationStatus, RunStatus } from "@/lib/types";
 
 export const CATEGORIES: Category[] = ["regression", "flaky", "infra", "dependency", "unknown"];
@@ -31,11 +33,11 @@ export const ON_INK: Record<Category, string> = {
 
 /** Primary and secondary actions: a porcelain plate, and its outline. */
 export const PLATE =
-  "inline-flex items-center gap-2 rounded-sm bg-fg px-4 py-2 font-display text-[15px] font-semibold uppercase tracking-[0.06em] text-bg transition-opacity hover:opacity-90 disabled:opacity-50";
+  "inline-flex items-center gap-2 rounded-sm bg-fg px-4 py-2 font-pixel text-[14px] uppercase tracking-[0.02em] text-bg transition-opacity hover:opacity-90 disabled:opacity-50";
 export const PLATE_STOP =
-  "inline-flex items-center gap-2 rounded-sm bg-bad px-4 py-2 font-display text-[15px] font-semibold uppercase tracking-[0.06em] text-bg transition-opacity hover:opacity-90";
+  "inline-flex items-center gap-2 rounded-sm bg-bad px-4 py-2 font-pixel text-[14px] uppercase tracking-[0.02em] text-bg transition-opacity hover:opacity-90";
 export const PLATE_OUTLINE =
-  "inline-flex items-center gap-2 rounded-sm border border-line-strong px-4 py-2 font-display text-[15px] font-semibold uppercase tracking-[0.06em] text-fg transition-colors hover:border-fg disabled:opacity-50";
+  "inline-flex items-center gap-2 rounded-sm border border-line-strong px-4 py-2 font-pixel text-[14px] uppercase tracking-[0.02em] text-fg transition-colors hover:border-fg disabled:opacity-50";
 
 /** A category as a line pill, the way a map names its lines. */
 export function CategoryBadge({ category, dim = false }: { category: Category | null; dim?: boolean }) {
@@ -107,10 +109,11 @@ export function RouteBadge({ route }: { route: string | null }) {
 
 export function ErrorPanel({ title, detail }: { title: string; detail: string }) {
   return (
-    <div className="rounded-md border border-line bg-panel p-6">
-      <p className="font-medium">{title}</p>
-      <p className="mt-1 text-sm text-muted">{detail}</p>
-      <p className="mt-4 text-sm text-muted">
+    <div className="flex flex-col items-center py-4 text-center">
+      <Image src="/brand/shard.png" alt="" width={520} height={293} className="h-auto w-[min(520px,90vw)]" />
+      <p className="-mt-4 font-display text-[30px]">{title}</p>
+      <p className="mt-2 max-w-[60ch] text-sm text-muted">{detail}</p>
+      <p className="mt-4 max-w-[60ch] text-sm text-muted">
         Start the service with <code className="font-mono">uv run ci-triage serve</code>. Both it and the
         dashboard read <code className="font-mono">CI_TRIAGE_REVIEW_TOKEN</code> from the repo root&apos;s{" "}
         <code className="font-mono">.env.local</code>.
@@ -121,7 +124,7 @@ export function ErrorPanel({ title, detail }: { title: string; detail: string })
 
 /** A heading set like the signage: condensed caps, porcelain. */
 export function SectionTitle({ children, as: Tag = "h2" }: { children: React.ReactNode; as?: "h2" | "h3" }) {
-  return <Tag className="font-display text-[22px] font-semibold uppercase leading-tight tracking-[0.04em]">{children}</Tag>;
+  return <Tag className="font-display text-[22px] leading-tight">{children}</Tag>;
 }
 
 export function Panel({ title, aside, children }: { title: string; aside?: React.ReactNode; children: React.ReactNode }) {

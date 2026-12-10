@@ -299,11 +299,15 @@ class GitHubClient:
         *,
         limit: int = 10,
         event: str | None = "pull_request",
+        since: datetime | None = None,
     ) -> list[HistoricalRun]:
-        """Recent failed runs, newest first — candidates for the golden set."""
+        """Recent failed runs, newest first: candidates for the golden set, or
+        the failures a newly connected repo had before its webhook existed."""
         params: dict[str, object] = {"status": "failure", "per_page": min(limit, 100)}
         if event:
             params["event"] = event
+        if since:
+            params["created"] = f">={since.strftime('%Y-%m-%dT%H:%M:%SZ')}"
         payload = self._get(f"/repos/{owner}/{repo}/actions/runs", params=params).json()
         return [HistoricalRun.model_validate(r) for r in payload.get("workflow_runs", [])[:limit]]
 
@@ -465,6 +469,15 @@ class GitHubClient:
             if hook.get("config", {}).get("url") == url:
                 return int(hook["id"])
         return None
+
+    def create_hook(self, owner: str, repo: str, url: str, secret: str,
+                    events: list[str]) -> int:
+        """Create a repo webhook posting JSON to `url`, signed with `secret`."""
+        hook = self._write("POST", f"/repos/{owner}/{repo}/hooks", {
+            "name": "web", "active": True, "events": events,
+            "config": {"url": url, "content_type": "json", "secret": secret, "insecure_ssl": "0"},
+        })
+        return int(hook["id"])
 
     def list_deliveries(self, owner: str, repo: str, hook_id: int, since: datetime) -> list[dict]:
         """The hook's delivery summaries since `since`, newest first.

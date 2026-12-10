@@ -81,7 +81,7 @@ export function AskPanel({ name }: { name: string }) {
         />
         <button
           disabled={busy || !input.trim()}
-          className="rounded-sm bg-fg px-3 py-1.5 font-display text-sm font-semibold uppercase tracking-[0.06em] text-bg disabled:opacity-40"
+          className="rounded-sm bg-fg px-3 py-1.5 font-pixel text-sm uppercase tracking-[0.02em] text-bg disabled:opacity-40"
         >
           Ask
         </button>

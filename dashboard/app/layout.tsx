@@ -2,31 +2,32 @@ import type { Metadata } from "next";
 import localFont from "next/font/local";
 import Link from "next/link";
 
+import { Wordmark } from "@/components/logo";
 import { DEMO } from "@/lib/demo";
 import "./globals.css";
 
-// Barlow is drawn from California's highway and transit signage: the map's
-// station labels are set in its condensed cut, everything else in the regular.
+// Instrument Serif sets the headlines, as an engraved print would; Departure
+// Mono, a pixel face, the name and the labels; Geist everything else; and
+// JetBrains Mono the logs.
 //
 // The fonts are checked in (app/fonts/, Latin subset, SIL OFL) rather than
 // loaded with next/font/google, which downloads them on every build. On
 // 2026-12-10 GitHub's runners twice failed to fetch JetBrains Mono, and the
 // whole build failed with them, for a change that touched no dashboard code.
-const barlow = localFont({
-  variable: "--font-barlow",
+const geist = localFont({
+  variable: "--font-geist",
+  src: [{ path: "./fonts/geist-variable-latin.woff2", weight: "400 600" }],
+});
+const serif = localFont({
+  variable: "--font-instrument-serif",
   src: [
-    { path: "./fonts/barlow-400-latin.woff2", weight: "400" },
-    { path: "./fonts/barlow-500-latin.woff2", weight: "500" },
-    { path: "./fonts/barlow-600-latin.woff2", weight: "600" },
+    { path: "./fonts/instrument-serif-400-latin.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/instrument-serif-400-italic-latin.woff2", weight: "400", style: "italic" },
   ],
 });
-const barlowCondensed = localFont({
-  variable: "--font-barlow-condensed",
-  src: [
-    { path: "./fonts/barlow-condensed-500-latin.woff2", weight: "500" },
-    { path: "./fonts/barlow-condensed-600-latin.woff2", weight: "600" },
-    { path: "./fonts/barlow-condensed-700-latin.woff2", weight: "700" },
-  ],
+const pixel = localFont({
+  variable: "--font-departure-mono",
+  src: [{ path: "./fonts/departure-mono-400.woff2", weight: "400" }],
 });
 const mono = localFont({
   variable: "--font-jetbrains-mono",
@@ -37,20 +38,21 @@ const mono = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "ci-triage: why is CI red?",
-  description: "An agent that diagnoses failed GitHub Actions runs and checks every log line it quotes.",
+  title: "kintsugi: every red build, mended in gold",
+  description:
+    "Kintsugi diagnoses failed GitHub Actions runs, proves the cause with the log lines it checks, and proposes the fix.",
 };
 
 const REPO = "https://github.com/yosrkharrat/CI-triage-agent";
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${barlow.variable} ${barlowCondensed.variable} ${mono.variable} antialiased`}>
+    <html lang="en" className={`${geist.variable} ${serif.variable} ${pixel.variable} ${mono.variable} antialiased`}>
       <body className="min-h-screen font-sans text-[15px]">
         <header className="border-b border-line">
           <nav className="mx-auto flex max-w-6xl items-center gap-6 px-4 py-3.5 text-sm">
-            <Link href="/" className="font-display text-xl font-semibold tracking-tight">
-              ci-triage
+            <Link href="/" aria-label="kintsugi, home" className="mr-2">
+              <Wordmark />
             </Link>
             {DEMO ? (
               <>
@@ -71,10 +73,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             ) : (
               <>
                 <Link href="/" className="label text-[13px] text-muted hover:text-fg">
-                  Corpus
+                  Your CI
                 </Link>
-                <Link href="/runs" className="label text-[13px] text-muted hover:text-fg">
-                  Review queue
+                <Link href="/lab" className="label text-[13px] text-muted hover:text-fg">
+                  Accuracy lab
                 </Link>
               </>
             )}

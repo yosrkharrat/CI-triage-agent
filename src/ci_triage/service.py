@@ -143,6 +143,10 @@ class Settings:
     delegate_deadline: timedelta = timedelta(hours=2)
     #: How long a proposal waits for a person before it is dropped as stale.
     proposal_deadline: timedelta = timedelta(hours=24)
+    #: Where a connected repo's webhook posts: the public URL the intake is
+    #: reached by (on the Mac, the smee.io channel). Unset, repos cannot be
+    #: connected from the dashboard.
+    hook_url: str | None = None
 
     @classmethod
     def from_env(cls, *, webhook: bool = True) -> Settings:
@@ -178,6 +182,8 @@ class Settings:
             delegate_deadline=timedelta(
                 minutes=int(os.environ.get("CI_TRIAGE_DELEGATE_DEADLINE_MINUTES") or 120)
             ),
+            hook_url=os.environ.get("CI_TRIAGE_HOOK_URL") or os.environ.get("CI_TRIAGE_SMEE_URL")
+            or None,
         )
 
 

@@ -101,7 +101,7 @@ export function ReviewForm({
         <button
           onClick={() => act("approve")}
           disabled={pending || !reviewer.trim() || !canApprove || summaryBad}
-          className="rounded-sm bg-ok px-3.5 py-1.5 font-display text-sm font-semibold uppercase tracking-[0.06em] text-bg disabled:opacity-40"
+          className="rounded-sm bg-ok px-3.5 py-1.5 font-pixel text-sm uppercase tracking-[0.02em] text-bg disabled:opacity-40"
           title={canApprove ? undefined : "A citation failed verification; this can only be rejected"}
         >
           {edit ? "Post with edits" : approveLabel}

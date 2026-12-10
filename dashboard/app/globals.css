@@ -1,41 +1,46 @@
 @import "tailwindcss";
 
 /*
- * The transit-map world: a midnight enamel ground, porcelain type and rules,
- * and one line ink per failure category. One theme on purpose: the map is a
- * lit enamel mural, not a page that flips with the OS.
+ * Kintsugi: a broken bowl mended in gold. An ink-black ground, bone-white
+ * type and hairlines like an engraving, and two inks that mean something:
+ * gold for what is proven or fixed, ember for what is broken. Celadon, a
+ * ceramic glaze, marks links and whatever waits on a person. One theme on
+ * purpose: the engravings are drawn on black.
  */
 :root {
   color-scheme: dark;
 
-  --bg: #0b1230; /* midnight enamel */
-  --panel: #0f1a3e; /* a raised enamel plate */
-  --sunken: #070c22; /* the log display, recessed */
-  --line: rgb(244 241 234 / 0.14); /* porcelain hairline */
-  --line-strong: rgb(244 241 234 / 0.32);
-  --fg: #f4f1ea; /* porcelain */
-  --muted: #a3adc9;
-  --faint: #7d88ab; /* ≥ 4.8:1 on both the ground and the plates */
-  --accent: #9db8ff; /* links and focus: a pale cobalt that reads on navy */
+  --bg: #0a0a0c; /* ink */
+  --panel: #111114; /* a raised plate */
+  --panel-hover: #17171b;
+  --sunken: #060608; /* the log display, recessed */
+  --line: rgb(236 230 218 / 0.1); /* a bone hairline */
+  --line-strong: rgb(236 230 218 / 0.24);
+  --fg: #ece6da; /* bone */
+  --muted: #a8a196;
+  --faint: #827c72; /* ≥ 4.5:1 on the ground and the plates */
+  --accent: #9fcbb8; /* celadon: links and focus */
 
-  --ok: #6fdc95;
-  --ok-bg: rgb(34 177 76 / 0.16);
-  --bad: #ff6b72;
-  --bad-bg: rgb(226 29 45 / 0.18);
-  --warn: #ffd257;
-  --warn-bg: rgb(255 194 14 / 0.14);
+  --gold: #e2b04a; /* proven, fixed */
+  --ember: #ff6b3d; /* broken */
 
-  /* Line inks: one per category, as on a rail map. */
-  --cat-regression: #e21d2d;
-  --cat-flaky: #ffc20e;
-  --cat-infra: #2f6bff;
-  --cat-dependency: #22b14c;
-  --cat-unknown: #8b93ad;
+  --ok: var(--gold);
+  --ok-bg: rgb(226 176 74 / 0.12);
+  --bad: var(--ember);
+  --bad-bg: rgb(255 107 61 / 0.14);
+  --warn: #9fcbb8; /* waiting on a person: celadon */
+  --warn-bg: rgb(159 203 184 / 0.1);
 
-  /* Pills carry 11px caps in porcelain: the two dark inks go a step deeper
-     there so the type clears 4.5:1. The map's lines keep the brighter inks. */
-  --pill-regression: #c8192a;
-  --pill-infra: #2558e0;
+  /* One glaze per category. Gold is kept for "fixed", never a category. */
+  --cat-regression: #ff6b3d;
+  --cat-flaky: #b79cf2;
+  --cat-infra: #7391ff;
+  --cat-dependency: #9ec46a;
+  --cat-unknown: #8f8a80;
+
+  /* Pills carry porcelain type on the darker glazes: a step deeper there. */
+  --pill-regression: #c94a24;
+  --pill-infra: #4a68d8;
 }
 
 @theme inline {
@@ -59,8 +64,12 @@
   --color-infra: var(--cat-infra);
   --color-dependency: var(--cat-dependency);
   --color-unknown: var(--cat-unknown);
-  --font-sans: var(--font-barlow);
-  --font-display: var(--font-barlow-condensed);
+  --color-gold: var(--gold);
+  --color-ember: var(--ember);
+  --color-panel-hover: var(--panel-hover);
+  --font-sans: var(--font-geist);
+  --font-display: var(--font-instrument-serif);
+  --font-pixel: var(--font-departure-mono);
   --font-mono: var(--font-jetbrains-mono);
 }
 
@@ -68,10 +77,12 @@ body {
   background: var(--bg);
   color: var(--fg);
   font-feature-settings: "tnum" 0;
+  /* Neither the serif nor the pixel face has a bold: never fake one. */
+  font-synthesis-weight: none;
 }
 
 ::selection {
-  background: rgb(157 184 255 / 0.32);
+  background: rgb(226 176 74 / 0.3);
   color: var(--fg);
 }
 
@@ -92,12 +103,12 @@ html {
   }
 }
 
-/* Station labels: condensed caps, as on the signage. */
+/* Labels: the pixel face, in small caps, like a plate's maker's mark. */
 .label {
-  font-family: var(--font-display);
-  font-weight: 500;
+  font-family: var(--font-departure-mono);
+  font-weight: 400;
   text-transform: uppercase;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.04em;
 }
 
 /* Log excerpts and tool output: long lines scroll, never wrap mid-token. */
