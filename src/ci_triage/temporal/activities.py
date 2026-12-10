@@ -25,13 +25,27 @@ from ci_triage.temporal.contracts import (
     Capture,
     CitationCheck,
     Citations,
+    DelegationRequest,
     DiagnoseRequest,
     Diagnosis,
+    DispatchRequest,
+    FixPrRequest,
+    FixWorkflowDone,
+    FixWorkflowRequest,
+    Judgement,
+    JudgeRequest,
+    NoteRequest,
+    PlanOutcome,
     Posted,
     PostRequest,
+    PullRef,
+    PullState,
+    PullStateRequest,
     ReproduceRequest,
     Reproduction,
     RunRef,
+    Target,
+    TargetRequest,
     VerifyRequest,
 )
 
@@ -182,6 +196,143 @@ class Activities:
             urls.append(await _with_heartbeat(post))
         return Posted(urls=urls)
 
+    # -- delegation --------------------------------------------------------
+
+    @activity.defn(name="delegation_target")
+    @typed
+    async def delegation_target(self, req: TargetRequest) -> Target:
+        """Whether this verdict may be handed to Claude, and on which PR.
+
+        The same rules as the SQLite engine (`delegate.eligible`), less the
+        "one open delegation per PR" check: here the server holds that, by
+        refusing a second delegation workflow with the PR's id.
+        """
+        from ci_triage.delegate import eligible, failed_job_names, fix_branch
+        from ci_triage.service import _brief_inputs
+
+        run, ref = req.capture.run, req.capture.ref
+
+        def look() -> Target:
+            pull = None
+            for number in self.pipeline.pulls(ref, run):  # type: ignore[arg-type]
+                candidate = self.pipeline.pull(ref, number)
+                if candidate.state == "open" and candidate.head_sha == run.head_sha:
+                    pull = candidate
+                    break
+            ok, why = eligible(req, run, pull, mode=req.mode, already_open=False)
+            if not ok or pull is None:
+                return Target(ok=False, reason=why)
+            branch = fix_branch(run.id)
+            if self.pipeline.branch_head(ref, branch) is not None:
+                return Target(ok=False, reason=f"branch {branch} already exists")
+            fixture = Path(req.capture.fixture)
+            _, jobs, _ = load_fixture(fixture)
+            command, files = _brief_inputs(fixture)
+            return Target(
+                ok=True, reason="eligible", failed_jobs=failed_job_names(jobs),
+                command=command, files=files,
+                pull=PullRef(number=pull.number, head_ref=pull.head_ref, head_sha=pull.head_sha,
+                             base_ref=pull.base_ref or None),
+            )
+
+        return await _with_heartbeat(look)
+
+    @activity.defn(name="plan_fix")
+    @typed
+    async def plan_fix(self, req: DelegationRequest) -> PlanOutcome:
+        """Plan the fix against the code at the failing commit.
+
+        A planner that fails is not a failed delegation: Claude then gets the
+        plain brief, as on the SQLite engine (`service._plan_for`).
+        """
+        def plan() -> PlanOutcome:
+            try:
+                planned = self.pipeline.plan(req.origin.ref, req.origin.run, req.verdict,
+                                             Path(req.origin.fixture))
+            except Exception as exc:
+                log.warning("%s: the planner failed, delegating without a plan: %s",
+                            req.workflow_id, exc)
+                return PlanOutcome(
+                    dropped=f"the planner failed: {type(exc).__name__}: {exc}"[:500])
+            return PlanOutcome(plan=planned.plan if planned.usable else None,
+                               checks=planned.checks_json(), dropped=planned.dropped)
+
+        return await _with_heartbeat(plan)
+
+    @activity.defn(name="pull_state")
+    @typed
+    async def pull_state(self, req: PullStateRequest) -> PullState:
+        def look() -> PullState:
+            pull = self.pipeline.pull(req.on, req.pr)
+            head = (self.pipeline.branch_head(req.on, req.fix_branch)
+                    if req.fix_branch else None)
+            return PullState(state=pull.state, merged=pull.merged, head_sha=pull.head_sha,
+                             fix_head=head)
+
+        return await _with_heartbeat(look)
+
+    @activity.defn(name="dispatch_fix")
+    @typed
+    async def dispatch_fix(self, req: DispatchRequest) -> None:
+        """Send the brief to the repository's fix workflow."""
+        await _with_heartbeat(lambda: self.pipeline.dispatch(req.on, req.payload))
+
+    @activity.defn(name="post_note")
+    @typed
+    async def post_note(self, req: NoteRequest) -> str:
+        """Upsert the delegation's one PR comment, keyed by its marker."""
+        return await _with_heartbeat(
+            lambda: self.pipeline.post(req.on, req.pr, req.body, req.marker))
+
+    @activity.defn(name="open_fix_pr")
+    @typed
+    async def open_fix_pr(self, req: FixPrRequest) -> int:
+        """Open the draft PR that gives the repository's `pull_request` CI a
+        run to start. Reuses one already open, so a retry opens no second."""
+        return await _with_heartbeat(lambda: self.pipeline.open_fix_pr(
+            req.on, head=req.head, base=req.base, title=req.title, body=req.body))
+
+    @activity.defn(name="fix_workflow_outcome")
+    @typed
+    async def fix_workflow_outcome(self, req: FixWorkflowRequest) -> FixWorkflowDone:
+        from ci_triage.service import fix_workflow_outcome
+
+        def judge() -> FixWorkflowDone:
+            run = self.pipeline.get_run(req.on, req.run_id)
+            done = fix_workflow_outcome(self.pipeline, req.on, run, fix_branch=req.fix_branch,
+                                        before=req.before, attempt=req.attempt)
+            return FixWorkflowDone(pushed=done.pushed, head=done.head, entry=done.entry)
+
+        return await _with_heartbeat(judge)
+
+    @activity.defn(name="judge_fix_run")
+    @typed
+    async def judge_fix_run(self, req: JudgeRequest) -> Judgement:
+        """Whether a CI run on the fix branch fixed it: CI, the diff guard, and
+        the sandbox when there is one (`service.judge_fix_run`)."""
+        from ci_triage.service import judge_fix_run
+
+        def judge() -> Judgement:
+            run = self.pipeline.get_run(req.on, req.run_id)
+            j = judge_fix_run(
+                self.pipeline, req.on, run, workflow_id=req.workflow_id, judged=set(req.judged),
+                fix_branch=req.fix_branch, pr_number=req.pr, head_sha=req.head_sha,
+                failed_jobs=req.failed_jobs, cited=req.cited, category=req.category,
+                command=req.command,
+            )
+            g = j.guard
+            return Judgement(
+                kind=j.kind, reason=j.reason, ci_passed=j.ci_passed,
+                guard=g.to_json() if g is not None else None,
+                violations=list(g.violations) if g is not None else [],
+                flags=list(g.flags) if g is not None else [],
+                trial_note=j.trial_note, run=run,
+            )
+
+        return await _with_heartbeat(judge)
+
     def all(self) -> list[Callable]:
         return [self.capture, self.diagnose, self.verify_citations, self.reproduce,
-                self.find_pulls, self.post_comment]
+                self.find_pulls, self.post_comment, self.delegation_target, self.plan_fix,
+                self.pull_state, self.dispatch_fix, self.post_note, self.open_fix_pr,
+                self.fix_workflow_outcome, self.judge_fix_run]

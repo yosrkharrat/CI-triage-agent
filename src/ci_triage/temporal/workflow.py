@@ -37,17 +37,19 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError, ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError, WorkflowAlreadyStartedError
+from temporalio.workflow import ParentClosePolicy
 
 with workflow.unsafe.imports_passed_through():
     from ci_triage.failures import Failure, FailureKind
     from ci_triage.models import FailureCategory, Route
-    from ci_triage.service import comment_marker, decide, render_comment
+    from ci_triage.service import AUTO_REVIEWER, comment_marker, decide, render_comment
     from ci_triage.store import Status
     from ci_triage.temporal.contracts import (
         Capture,
         CitationCheck,
         Citations,
+        DelegationRequest,
         DiagnoseRequest,
         Diagnosis,
         Posted,
@@ -57,6 +59,8 @@ with workflow.unsafe.imports_passed_through():
         ReviewDecision,
         RunRef,
         RunState,
+        Target,
+        TargetRequest,
         TriageOptions,
         VerifyRequest,
     )
@@ -152,6 +156,14 @@ class TriageWorkflow:
             raise ApplicationError(
                 "a citation failed verification; it can be rejected, not posted", type="conflict")
 
+    @workflow.signal
+    def vouch(self, decision: ReviewDecision) -> None:
+        """The delegation this run started was approved: that approves the
+        diagnosis too, when it still waits for review. One approval, not two."""
+        s = self._state
+        if s is not None and not s.final and self._decision is None and s.evidence_ok:
+            self._decision = decision
+
     # -- the run -----------------------------------------------------------
 
     def _move(self, **changes: object) -> None:
@@ -221,10 +233,22 @@ class TriageWorkflow:
         body = render_comment(capture.run, verdict, trail=diagnosis.trail)
         self._move(comment=body, reason=reason)
 
+        # The default `delegate="off"` keeps runs started before delegation
+        # moved here off this path, so their histories replay unchanged.
+        if opts.delegate != "off" and citations.ok:
+            started = await self._delegate(capture, diagnosis, opts)
+            if started and opts.delegate == "auto" and status is Status.AWAITING_REVIEW:
+                # Nobody reviews an automatic delegation, so without this the
+                # PR would hear Claude is fixing something it was never told.
+                self._decision = ReviewDecision.model_construct(
+                    approve=True, reviewer=AUTO_REVIEWER,
+                    note="posted with an automatic delegation")
+
         if status is Status.AWAITING_REVIEW:
             status, reason, body = await self._review(capture, opts)
             if status is Status.REJECTED:
                 self._move(status=status, reason=reason, step="done")
+                await self._reject_delegation()
                 return self._state  # type: ignore[return-value]
             pulls = await self._pulls(capture)
             if not pulls:
@@ -247,6 +271,65 @@ class TriageWorkflow:
             url = " ".join(posted.urls)
         self._move(status=status, reason=reason, comment=body, comment_url=url, step="done")
         return self._state  # type: ignore[return-value]
+
+    async def _delegate(self, capture: Capture, diagnosis: Diagnosis, opts: TriageOptions) -> bool:
+        """Hand the fix to Claude in a workflow of its own, when it is eligible.
+
+        Never fails the run: the diagnosis stands on its own, and a delegation
+        that cannot be set up leaves its reason on the state.
+        """
+        self._move(step="delegate")
+        try:
+            target: Target = await workflow.execute_activity(
+                "delegation_target",
+                TargetRequest(capture=capture, verdict=diagnosis.verdict, evidence_ok=True,
+                              mode=opts.delegate),
+                result_type=Target,
+                start_to_close_timeout=timedelta(minutes=2), heartbeat_timeout=HEARTBEAT_TIMEOUT,
+                retry_policy=GITHUB_RETRY,
+            )
+        except ActivityError as err:
+            self._move(delegation_reason=f"not delegated: {_failure(err)}")
+            return False
+        if not target.ok or target.pull is None:
+            self._move(delegation_reason=f"not delegated: {target.reason}")
+            return False
+        req = DelegationRequest(
+            origin=capture, verdict=diagnosis.verdict, trail=diagnosis.trail, pull=target.pull,
+            failed_jobs=target.failed_jobs, command=target.command, files=target.files,
+            mode=opts.delegate, model=opts.model, post_comments=opts.post_comments,
+            max_attempts=opts.delegate_attempts, deadline=opts.delegate_deadline,
+            proposal_deadline=opts.proposal_deadline,
+        )
+        try:
+            await workflow.start_child_workflow(
+                "delegation", req, id=req.workflow_id, task_queue=workflow.info().task_queue,
+                # The fix outlives the diagnosis by hours; this run must not
+                # take it down when it finishes.
+                parent_close_policy=ParentClosePolicy.ABANDON,
+                # How the intake finds the delegation a fix-branch run is for.
+                memo={"repo": capture.ref.repo, "fix_branch": f"ci-triage/fix-{capture.run.id}",
+                      "origin_run": capture.run.id, "workflow_id": capture.run.workflow_id},
+            )
+        except WorkflowAlreadyStartedError:
+            self._move(delegation_reason=(
+                f"not delegated: a delegation is already open on #{target.pull.number}"))
+            return False
+        self._move(delegation=req.workflow_id, delegation_reason=f"delegated on #{req.pull.number}")
+        return True
+
+    async def _reject_delegation(self) -> None:
+        """A delegation still waiting on this diagnosis is rejected with it, as
+        on the SQLite engine: a fix built on a diagnosis a person turned down
+        has nothing to stand on. One that already went ahead is left alone."""
+        assert self._state is not None
+        if self._state.delegation is None:
+            return
+        try:
+            await workflow.get_external_workflow_handle(self._state.delegation).signal(
+                "diagnosis_rejected", self._state.reviewed_by or "")
+        except Exception as exc:  # it already finished
+            workflow.logger.info("could not tell %s: %s", self._state.delegation, exc)
 
     async def _pulls(self, capture: Capture) -> list[int]:
         return await workflow.execute_activity(

@@ -14,8 +14,8 @@ from typing import ClassVar
 from pydantic import BaseModel, ConfigDict, Field
 
 from ci_triage.failures import Failure
-from ci_triage.models import Evidence, Route, Verdict, WorkflowRun
-from ci_triage.store import Status
+from ci_triage.models import Evidence, FixPlan, Route, Verdict, WorkflowRun
+from ci_triage.store import DelegationStatus, Status
 
 TASK_QUEUE = "ci-triage"
 
@@ -132,6 +132,15 @@ class TriageOptions(BaseModel):
     reproduce: bool = False
     #: How long a verdict waits for a person before it is closed unreviewed.
     review_timeout: timedelta = timedelta(days=7)
+    #: Hand an eligible fix to Claude: `off`, `review` (a person approves the
+    #: hand-over) or `auto`. Defaults keep workflows started before delegation
+    #: moved here on the path they were recorded on.
+    delegate: str = "off"
+    delegate_attempts: int = 2
+    #: How long one attempt waits for Claude's push and the CI run after it.
+    delegate_deadline: timedelta = timedelta(hours=2)
+    #: How long a proposed delegation waits for a person.
+    proposal_deadline: timedelta = timedelta(hours=24)
 
 
 class RunState(BaseModel):
@@ -153,9 +162,212 @@ class RunState(BaseModel):
     review_note: str | None = None
     failure: Failure | None = None
     updated_at: datetime | None = None
+    #: The delegation workflow this run started, when it started one.
+    delegation: str | None = None
+    #: Why it started none, when delegation is on.
+    delegation_reason: str | None = None
 
     FINAL: ClassVar[frozenset[Status]] = frozenset({
         Status.POSTED, Status.DRY_RUN, Status.NO_PR, Status.REJECTED, Status.FAILED,
+    })
+
+    @property
+    def final(self) -> bool:
+        return self.status in self.FINAL
+
+
+# --------------------------------------------------------------------------
+# Delegation: handing the fix to Claude, and following it through CI
+# --------------------------------------------------------------------------
+
+
+def delegation_workflow_id(repo: str, pr_number: int) -> str:
+    """One delegation per pull request at a time, held by the server: a second
+    start with this id fails while the first is running."""
+    return f"delegation/{repo}/{pr_number}"
+
+
+class PullRef(BaseModel):
+    number: int
+    head_ref: str
+    head_sha: str
+    base_ref: str | None = None
+
+
+class TargetRequest(BaseModel):
+    capture: Capture
+    verdict: Verdict
+    evidence_ok: bool
+    mode: str
+
+
+class Target(BaseModel):
+    """Whether a verdict may be handed over, and what the hand-over needs."""
+
+    ok: bool
+    reason: str
+    pull: PullRef | None = None
+    failed_jobs: list[str] = []
+    command: str | None = None
+    files: list[str] = []
+
+
+class DelegationRequest(BaseModel):
+    """Everything the delegation workflow starts from. Fixed at start."""
+
+    origin: Capture
+    verdict: Verdict
+    trail: list[str] = []
+    pull: PullRef
+    failed_jobs: list[str]
+    command: str | None = None
+    files: list[str] = []
+    mode: str
+    model: str
+    post_comments: bool = False
+    max_attempts: int = 2
+    deadline: timedelta = timedelta(hours=2)
+    proposal_deadline: timedelta = timedelta(hours=24)
+
+    @property
+    def workflow_id(self) -> str:
+        return delegation_workflow_id(self.origin.ref.repo, self.pull.number)
+
+
+class PlanOutcome(BaseModel):
+    plan: FixPlan | None = None
+    checks: dict | None = None
+    dropped: str | None = None
+
+
+class PullStateRequest(BaseModel):
+    on: RunRef
+    pr: int
+    fix_branch: str | None = None
+
+
+class PullState(BaseModel):
+    state: str
+    merged: bool = False
+    head_sha: str
+    fix_head: str | None = None
+
+
+class DispatchRequest(BaseModel):
+    on: RunRef
+    payload: dict
+
+
+class NoteRequest(BaseModel):
+    on: RunRef
+    pr: int
+    body: str
+    marker: str
+
+
+class FixPrRequest(BaseModel):
+    on: RunRef
+    head: str
+    base: str
+    title: str
+    body: str
+
+
+class FixRun(BaseModel):
+    """A completed run the intake routed to a delegation: CI on its fix branch,
+    or the fix workflow's own run (`fix_workflow`)."""
+
+    run_id: int
+    run_attempt: int = 1
+    html_url: str = ""
+    fix_workflow: bool = False
+    #: The attempt a fix workflow run was for, from its run name.
+    attempt: int | None = None
+
+
+class FixWorkflowRequest(BaseModel):
+    on: RunRef
+    run_id: int
+    fix_branch: str
+    before: str
+    attempt: int
+
+
+class FixWorkflowDone(BaseModel):
+    pushed: bool
+    head: str | None = None
+    entry: dict | None = None
+
+
+class JudgeRequest(BaseModel):
+    on: RunRef
+    run_id: int
+    workflow_id: int
+    judged: list[str] = []
+    fix_branch: str
+    pr: int
+    head_sha: str
+    failed_jobs: list[str]
+    cited: str = ""
+    category: str
+    command: str | None = None
+
+
+class Judgement(BaseModel):
+    kind: str
+    reason: str
+    ci_passed: bool = False
+    guard: dict | None = None
+    violations: list[str] = []
+    flags: list[str] = []
+    trial_note: str | None = None
+    run: WorkflowRun
+
+
+class DelegationState(BaseModel):
+    """Where a delegation is: the workflow's query answer and its result.
+
+    The field names are the SQLite engine's `Delegation` row's, so the
+    dashboard reads either. `id` is the GitHub run id of the failure being
+    fixed, which also names the fix branch.
+    """
+
+    id: int
+    temporal_id: str
+    repo: str
+    pr_number: int
+    origin_run: int
+    workflow_id: int
+    failed_jobs: list[str]
+    head_branch: str
+    head_sha: str
+    base_branch: str | None = None
+    fix_branch: str
+    fix_pr: int | None = None
+    command: str | None = None
+    status: DelegationStatus
+    step: str = "plan"
+    attempt: int = 0
+    max_attempts: int
+    brief: str = ""
+    history: list[dict] = []
+    last_run_id: int | None = None
+    guard_result: dict | None = None
+    closed_reason: str | None = None
+    error: str | None = None
+    reviewed_by: str | None = None
+    comment_url: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    deadline: datetime | None = None
+    plan: dict | None = None
+    plan_checks: dict | None = None
+    trail: list[str] = []
+    category: str = "regression"
+
+    FINAL: ClassVar[frozenset[DelegationStatus]] = frozenset({
+        DelegationStatus.FIXED, DelegationStatus.GAVE_UP, DelegationStatus.REJECTED,
+        DelegationStatus.STALE, DelegationStatus.SUPERSEDED, DelegationStatus.CLOSED,
     })
 
     @property

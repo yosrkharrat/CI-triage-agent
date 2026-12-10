@@ -1,4 +1,5 @@
-"""Connecting to Temporal, and the worker process that runs the triage workflow."""
+"""Connecting to Temporal, and the worker process that runs the triage and
+delegation workflows."""
 
 from __future__ import annotations
 
@@ -44,13 +45,14 @@ async def connect() -> Client:
 
 def build_worker(client: Client, settings: Settings) -> Worker:
     from ci_triage.temporal.activities import Activities
+    from ci_triage.temporal.delegation import DelegationWorkflow
     from ci_triage.temporal.workflow import TriageWorkflow
 
     activities = Activities(settings)
     return Worker(
         client,
         task_queue=TASK_QUEUE,
-        workflows=[TriageWorkflow],
+        workflows=[TriageWorkflow, DelegationWorkflow],
         activities=activities.all(),
         # The model step blocks a thread for minutes; the cap is how many
         # triages one worker runs at once, and so how hard it leans on a quota

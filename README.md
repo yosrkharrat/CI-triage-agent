@@ -542,6 +542,11 @@ echo 'CI_TRIAGE_DELEGATE=review' >> .env.local   # or auto; off by default
 uv run ci-triage serve
 ```
 
+Both engines run it. On the Temporal engine (`scripts/local_up.py`) each
+delegation is a workflow of its own; subscribe the webhook to **Pull requests**
+as well as **Workflow runs**, so a delegation hears at once that its PR was
+closed or pushed to (TEMPORAL.md → Delegation).
+
 Proposed delegations show on the dashboard's review queue, drawn on the run
 page as one line from the failed run to the outcome, and are at
 `GET /delegations`; `POST /delegations/{id}/approve` and `/reject` take the
