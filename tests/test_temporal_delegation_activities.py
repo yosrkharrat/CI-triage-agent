@@ -93,6 +93,9 @@ def test_a_planner_that_fails_does_not_fail_the_delegation() -> None:
                             mode="auto", model="test")
     out = run(acts.plan_fix, req)
     assert out.plan is None and "the planner failed: RuntimeError: model down" in (out.dropped or "")
+    # Recorded where the SQLite engine records it, and the dashboard reads it.
+    assert out.checks is not None and out.checks["ok"] is False
+    assert out.checks["dropped"] == out.dropped
 
 
 def _ci_run(gh: FakeGitHub, run_id: int, head: str) -> None:
