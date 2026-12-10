@@ -444,7 +444,7 @@ class DelegationWorkflow:
                 judged=[h["sha"] for h in s.history if h.get("sha")], fix_branch=s.fix_branch,
                 pr=s.pr_number, head_sha=s.head_sha, failed_jobs=s.failed_jobs,
                 cited="\n".join(e.quote for e in req.verdict.evidence),
-                category=s.category, command=s.command,
+                category=s.category, command=s.command, setup=req.setup,
             ),
             result_type=Judgement,
             # Room for a sandbox trial of the patch, when there is a sandbox.

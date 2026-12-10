@@ -944,10 +944,10 @@ def reproduce(
     patching. With --patch, runs it again with the patch applied and says
     whether the patch turns it green.
 
-    The sandbox has the repository and nothing of the job's setup, so the
-    failing step's script is only a starting point. For most Python projects
-    something like `-c "pip install -e .[test] && pytest tests/test_x.py"` is
-    the command that actually reproduces.
+    With the failing step's own script, the job's earlier `run:` steps are
+    replayed first, so what they installed is there. A `--command` of your own
+    runs as given, on the bare repository: for most Python projects something
+    like `-c "pip install -e .[test] && pytest tests/test_x.py"`.
     """
     from ci_triage.sandbox import make_sandbox, try_patch
     from ci_triage.tools import TriageContext
@@ -971,7 +971,8 @@ def reproduce(
     console.print(f"reproducing [bold]{path.name}[/bold] at {ctx.run.head_sha[:12]} in {sandbox.describe()}")
     console.print(f"$ {cmd}\n", markup=False, highlight=False)
     try:
-        trial = try_patch(sandbox, url, ctx.run.head_sha, cmd, patch.read_text() if patch else None)
+        trial = try_patch(sandbox, url, ctx.run.head_sha, cmd, patch.read_text() if patch else None,
+                          setup="" if command else ctx.failing_setup())
     except RuntimeError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from None

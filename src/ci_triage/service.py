@@ -333,7 +333,8 @@ class Pipeline(Protocol):
     def get_run(self, on: Target, run_id: int) -> WorkflowRun: ...
     def jobs(self, on: Target, run_id: int) -> list[Job]: ...
     def compare(self, on: Target, base: str, head: str) -> tuple[list[ChangedFile], bool]: ...
-    def try_fix(self, on: Target, sha: str, command: str, base: str, head: str) -> PatchTrial | None: ...
+    def try_fix(self, on: Target, sha: str, command: str, base: str, head: str,
+                setup: str = "") -> PatchTrial | None: ...
     def claude_said(self, on: Target, run_id: int) -> str | None: ...
     def plan(self, on: Target, run: WorkflowRun, verdict: Verdict, fixture: Path) -> PlanResult: ...
 
@@ -458,7 +459,8 @@ class GitHubPipeline:
             return make_plan(run, verdict, source, diff=diff, failing_command=command,
                              files=files, model=self.settings.model or MODEL)
 
-    def try_fix(self, on: Target, sha: str, command: str, base: str, head: str) -> PatchTrial | None:
+    def try_fix(self, on: Target, sha: str, command: str, base: str, head: str,
+                setup: str = "") -> PatchTrial | None:
         """Reproduce at the original commit, then with the fix applied (Phase 8).
 
         None when no sandbox is configured.
@@ -471,7 +473,8 @@ class GitHubPipeline:
         with self._client(on) as client:
             patch = client.compare_diff(owner, repo, base, head)
         sandbox = make_sandbox(self.settings.sandbox, image=self.settings.sandbox_image)
-        return try_patch(sandbox, f"https://github.com/{owner}/{repo}", sha, command, patch)
+        return try_patch(sandbox, f"https://github.com/{owner}/{repo}", sha, command, patch,
+                         setup=setup)
 
 
 # --------------------------------------------------------------------------
@@ -762,6 +765,24 @@ def _origin(d: Delegation, store: Store) -> tuple[WorkflowRun, Verdict, Path] | 
     fixture = Path(rec.fixture)
     run, _, _ = load_fixture(fixture)
     return run, Verdict.model_validate(rec.verdict), fixture
+
+
+def _setup_of(d: Delegation, store: Store) -> str:
+    """The failing job's earlier `run:` steps, from the run the delegation is
+    fixing: what the patch trial replays first. Empty when it cannot be read."""
+    origin = _origin(d, store)
+    return failing_setup(origin[2]) if origin is not None else ""
+
+
+def failing_setup(fixture: Path) -> str:
+    """The setup a reproduction of this run's failing command replays first."""
+    try:
+        from ci_triage.tools import TriageContext
+
+        return TriageContext(fixture).failing_setup()
+    except Exception:
+        log.debug("no failing setup for %s", fixture, exc_info=True)
+        return ""
 
 
 def _brief_inputs(fixture: Path) -> tuple[str | None, list[str]]:
@@ -1152,7 +1173,7 @@ class FixJudgement:
 def judge_fix_run(
     pipeline: Pipeline, on: Target, run: WorkflowRun, *, workflow_id: int, judged: set[str],
     fix_branch: str, pr_number: int, head_sha: str, failed_jobs: list[str], cited: str,
-    category: str, command: str | None,
+    category: str, command: str | None, setup: str = "",
 ) -> FixJudgement:
     """Judge a completed CI run on a delegation's fix branch.
 
@@ -1182,7 +1203,7 @@ def judge_fix_run(
     result = guard(files, truncated=truncated, cited=cited, allow_pins=allows_pins(category))
     trial_note: str | None = None
     if result.ok and command:
-        trial = pipeline.try_fix(on, head_sha, command, head_sha, run.head_sha)
+        trial = pipeline.try_fix(on, head_sha, command, head_sha, run.head_sha, setup=setup)
         if trial is not None:
             trial_note = trial.verdict()
             if trial.before.ran and not trial.before.passed and not trial.fixed:
@@ -1220,6 +1241,7 @@ def follow_up(record: RunRecord, store: Store, pipeline: Pipeline, settings: Set
             pipeline, d, run, workflow_id=d.workflow_id, judged=judged, fix_branch=d.fix_branch,
             pr_number=d.pr_number, head_sha=d.head_sha, failed_jobs=d.failed_jobs,
             cited=d.cited or "", category=d.category, command=d.command,
+            setup=_setup_of(d, store) if d.command else "",
         )
         if j.kind == "ignore":
             return checked(j.reason)

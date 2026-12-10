@@ -323,3 +323,23 @@ def test_github_path_written_by_setup_reaches_the_command(repo):
     r = LocalSandbox().run(url, sha, "mytool", setup=setup)
     assert r.passed, r.output
     assert "from-tool" in r.output
+
+
+def test_a_patch_trial_replays_the_jobs_setup_before_both_runs() -> None:
+    """Without it the failing command may not exist in the sandbox at all:
+    `pytest`, installed by an earlier `pip install` step, was missing on the
+    first live run (reports/temporal-delegation-e2e-2026-12-10.md)."""
+    seen: list[tuple[str | None, str]] = []
+
+    class Recording:
+        def run(self, repo_url, sha, command, patch=None, setup=""):  # type: ignore[no-untyped-def]
+            seen.append((patch, setup))
+            return Reproduction(command, sha, patch is not None, 1 if patch is None else 0,
+                                False, 1.0, "")
+
+        def describe(self) -> str:
+            return "recording"
+
+    trial = try_patch(Recording(), "u", "0" * 40, "pytest", FIX, setup="pip install pytest")
+    assert trial.fixed
+    assert seen == [(None, "pip install pytest"), (FIX, "pip install pytest")]

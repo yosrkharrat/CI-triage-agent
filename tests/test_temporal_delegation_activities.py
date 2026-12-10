@@ -140,3 +140,25 @@ def test_a_fix_workflow_that_pushed_nothing_is_a_failed_attempt_in_claudes_words
         on=REF, run_id=903, fix_branch=BRANCH, before=SHA, attempt=1))
     assert not done.pushed and done.entry is not None
     assert done.entry["outcome"].endswith("It said: the failure needs a secret I cannot set")
+
+
+def test_the_target_carries_the_failing_jobs_setup(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from ci_triage.tools import TriageContext
+
+    monkeypatch.setattr(TriageContext, "failing_setup", lambda self: "pip install pytest")
+    acts, _ = rig()
+    # The tracked fixture fails in an action step: no command, so no setup.
+    assert target(acts).setup == ""
+    monkeypatch.setattr(TriageContext, "failing_command", lambda self: "pytest")
+    t = target(acts)
+    assert (t.command, t.setup) == ("pytest", "pip install pytest")
+
+
+def test_the_judgement_hands_the_setup_to_the_patch_trial() -> None:
+    acts, gh = rig()
+    _ci_run(gh, 904, "d" * 40)
+    run(acts.judge_fix_run, JudgeRequest(
+        on=REF, run_id=904, workflow_id=WORKFLOW, fix_branch=BRANCH, pr=PR, head_sha=SHA,
+        failed_jobs=sorted({j.name for j in _jobs()}), cited="error[E0425]",
+        category="regression", command="pytest", setup="pip install pytest"))
+    assert gh.trial_setups == ["pip install pytest"]

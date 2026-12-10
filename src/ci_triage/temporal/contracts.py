@@ -209,6 +209,8 @@ class Target(BaseModel):
     pull: PullRef | None = None
     failed_jobs: list[str] = []
     command: str | None = None
+    #: The failing job's earlier `run:` steps, which a patch trial replays.
+    setup: str = ""
     files: list[str] = []
 
 
@@ -221,6 +223,7 @@ class DelegationRequest(BaseModel):
     pull: PullRef
     failed_jobs: list[str]
     command: str | None = None
+    setup: str = ""
     files: list[str] = []
     mode: str
     model: str
@@ -311,6 +314,7 @@ class JudgeRequest(BaseModel):
     cited: str = ""
     category: str
     command: str | None = None
+    setup: str = ""
 
 
 class Judgement(BaseModel):

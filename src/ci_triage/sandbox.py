@@ -345,13 +345,20 @@ class PatchTrial:
 
 
 def try_patch(
-    sandbox: Sandbox, repo_url: str, sha: str, command: str, patch: str | None = None
+    sandbox: Sandbox, repo_url: str, sha: str, command: str, patch: str | None = None,
+    setup: str = "",
 ) -> PatchTrial:
-    """Reproduce first; only a failure that reproduces is worth patching."""
-    before = sandbox.run(repo_url, sha, command)
+    """Reproduce first; only a failure that reproduces is worth patching.
+
+    `setup` is the failing job's earlier `run:` steps, replayed before each
+    run, as the triage's own reproduction replays them: without it the command
+    may not even exist in the sandbox (`pytest`, installed by a `pip install`
+    step, did not on the first live run).
+    """
+    before = sandbox.run(repo_url, sha, command, setup=setup)
     if patch is None or not before.ran or before.passed:
         return PatchTrial(before, None)
-    return PatchTrial(before, sandbox.run(repo_url, sha, command, patch))
+    return PatchTrial(before, sandbox.run(repo_url, sha, command, patch, setup=setup))
 
 
 # --------------------------------------------------------------------------
