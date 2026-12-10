@@ -194,6 +194,22 @@ leaves a closed PR's delegation open until its next CI run or its deadline
 dispatch GitHub accepted but whose answer was lost is retried, which would
 start a second Claude run; it is retried at most three times.
 
+## The dashboard
+
+The dashboard (`dashboard/`) was written against the SQLite engine's API, and
+the Temporal intake serves that same contract, so it reads either engine with
+no branch of its own:
+
+- `GET /runs`, `GET /runs/{id}` and `POST /runs/{id}/approve|reject`, in the
+  SQLite engine's `RunRecord` shape. A run's id is its GitHub run id, and it
+  resolves to the newest attempt's workflow. Temporal's own view
+  (`workflow_id`, `temporal_status`, `step`) rides along. The per-attempt
+  routes, `/runs/{owner}/{repo}/{run}/{attempt}`, stay.
+- `GET /delegations` and its routes, in the `Delegation` row's shape (above).
+- `/api/...`: the fixture browser, live triage, and a queued verdict with each
+  citation checked again, which reads the capture path the triage workflow
+  keeps on its state.
+
 ## Running it
 
 ```bash

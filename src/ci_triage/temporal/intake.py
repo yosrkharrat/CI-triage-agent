@@ -23,7 +23,8 @@ import json
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
+from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, ValidationError
@@ -32,7 +33,7 @@ from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError
 
-from ci_triage.api import require_token
+from ci_triage.api import RunLookup, dashboard_router, require_token
 from ci_triage.delegate import FIX_BRANCH
 from ci_triage.service import (
     TRIAGE_CONCLUSIONS,
@@ -90,6 +91,129 @@ def options(settings: Settings) -> TriageOptions:
         delegate_deadline=settings.delegate_deadline,
         proposal_deadline=settings.proposal_deadline,
     )
+
+
+# -- runs: the dashboard's review queue ----------------------------------------
+#
+# The dashboard knows a run by its GitHub run id, as the SQLite engine numbers
+# nothing else. Here a run is one triage workflow per attempt, so an id
+# resolves to the newest attempt's workflow, and its state is served in the
+# SQLite engine's row shape, with Temporal's own view beside it.
+
+TRIAGES = "WorkflowType = 'triage'"
+
+
+def _run_id_of(workflow_id: str) -> int | None:
+    """The GitHub run id in `triage/<owner>/<repo>/<run>/<attempt>`."""
+    parts = workflow_id.split("/")
+    return int(parts[3]) if len(parts) == 5 and parts[3].isdigit() else None
+
+
+async def run_state(client: Client, workflow_id: str) -> RunState | None:
+    handle = client.get_workflow_handle(workflow_id, result_type=RunState)
+    try:
+        desc = await handle.describe()
+        if desc.status == WorkflowExecutionStatus.COMPLETED:
+            return await handle.result()
+        if desc.status == WorkflowExecutionStatus.RUNNING:
+            return await handle.query("state", result_type=RunState,
+                                      rpc_timeout=timedelta(seconds=3))
+    except RPCError:
+        return None
+    return None
+
+
+def run_record(state: RunState, *, workflow_id: str, started: datetime | None,
+               temporal_status: str | None) -> dict:
+    """A run as the dashboard's `RunRecord` reads it."""
+    def iso(t: datetime | None) -> str | None:
+        return t.isoformat() if t is not None else None
+
+    return {
+        "id": state.ref.run_id, "repo": state.ref.repo, "run_id": state.ref.run_id,
+        "run_attempt": state.ref.run_attempt, "html_url": state.ref.html_url,
+        "status": state.status.value, "attempts": 1,
+        "received_at": iso(started or state.updated_at), "updated_at": iso(state.updated_at),
+        "fixture": state.fixture,
+        "verdict": state.verdict.model_dump(mode="json") if state.verdict else None,
+        "route": state.route.value if state.route else None, "reason": state.reason,
+        "evidence_ok": state.evidence_ok, "comment": state.comment,
+        "comment_url": state.comment_url,
+        "error": str(state.failure) if state.failure else None,
+        "reviewed_by": state.reviewed_by, "reviewed_at": None,
+        "review_note": state.review_note, "kind": "triage",
+        # A delegation is addressed by the failed run it fixes: this one.
+        "delegation": state.ref.run_id if state.delegation else None,
+        "trail": state.trail,
+        "workflow_id": workflow_id, "temporal_status": temporal_status, "step": state.step,
+        "delegation_reason": state.delegation_reason,
+    }
+
+
+async def find_run(client: Client, run_id: int) -> str | None:
+    """The workflow id of the newest attempt at this GitHub run."""
+    best: tuple[int, str] | None = None
+    async for wf in client.list_workflows(TRIAGES, limit=500):
+        if _run_id_of(wf.id) == run_id:
+            attempt = int(wf.id.rsplit("/", 1)[1])
+            if best is None or attempt > best[0]:
+                best = attempt, wf.id
+    return best[1] if best else None
+
+
+async def list_runs(client: Client, limit: int) -> list[dict]:
+    """The newest attempt of each run, newest first."""
+    out: list[dict] = []
+    seen: set[int] = set()
+    async for wf in client.list_workflows(TRIAGES, limit=min(limit, 500)):
+        run_id = _run_id_of(wf.id)
+        if run_id is None or run_id in seen:
+            continue
+        state = await run_state(client, wf.id)
+        if state is None:
+            continue
+        seen.add(run_id)
+        out.append(run_record(state, workflow_id=wf.id, started=wf.start_time,
+                              temporal_status=wf.status.name if wf.status else None))
+    return out
+
+
+async def run_page(client: Client, run_id: int) -> dict | None:
+    """One run, with the delegation its diagnosis started, as `/runs/{id}` serves it."""
+    wf_id = await find_run(client, run_id)
+    state = await run_state(client, wf_id) if wf_id else None
+    if wf_id is None or state is None:
+        return None
+    desc = await client.get_workflow_handle(wf_id).describe()
+    row = run_record(state, workflow_id=wf_id, started=desc.start_time,
+                     temporal_status=desc.status.name if desc.status else None)
+    delegations = []
+    found = await find_delegation(client, run_id) if state.delegation else None
+    if found and (d := await delegation_state(client, *found)) is not None:
+        delegations.append(d.model_dump(mode="json"))
+    row["delegations"] = delegations
+    return row
+
+
+async def review_run(client: Client, run_id: int, decision: ReviewDecision) -> RunState:
+    """Approve or reject the newest attempt. Raises `LookupError` when there is none."""
+    wf_id = await find_run(client, run_id)
+    if wf_id is None:
+        raise LookupError(f"no run {run_id}")
+    return await client.get_workflow_handle(wf_id).execute_update(
+        "review", decision, result_type=RunState)
+
+
+def run_verdict_source(client: Client) -> RunLookup:
+    """The dashboard router's lookup: a run's capture and verdict."""
+    async def lookup(run_id: int) -> tuple[Path, dict] | None:
+        wf_id = await find_run(client, run_id)
+        state = await run_state(client, wf_id) if wf_id else None
+        if state is None or state.verdict is None or state.fixture is None:
+            return None
+        return Path(state.fixture), state.verdict.model_dump(mode="json")
+
+    return lookup
 
 
 # -- delegations: found by run, not by id ------------------------------------
@@ -255,22 +379,6 @@ def create_app(settings: Settings, client: Client | None = None) -> FastAPI:
         except RPCError as exc:  # it finished between the listing and the signal
             raise HTTPException(409, f"{wf_id} is no longer running: {exc}") from None
 
-    async def _state(workflow_id: str) -> RunState | None:
-        handle = temporal().get_workflow_handle(workflow_id, result_type=RunState)
-        try:
-            desc = await handle.describe()
-        except RPCError:
-            return None
-        if desc.status == WorkflowExecutionStatus.COMPLETED:
-            return await handle.result()
-        if desc.status == WorkflowExecutionStatus.RUNNING:
-            try:
-                return await handle.query("state", result_type=RunState,
-                                          rpc_timeout=timedelta(seconds=3))
-            except RPCError:
-                return None
-        return None
-
     def reads(authorization: str | None) -> None:
         """Reads need the review token once one is set. Deployed, this service
         is public (GitHub has to reach /webhook), and a verdict carries log
@@ -280,19 +388,44 @@ def create_app(settings: Settings, client: Client | None = None) -> FastAPI:
 
     @app.get("/runs")
     async def runs(limit: int = 50, authorization: str | None = Header(None)) -> list[dict]:
+        """The review queue, in the dashboard's shape: one row per run, its
+        newest attempt."""
         reads(authorization)
-        out = []
-        async for wf in temporal().list_workflows("WorkflowType = 'triage'",
-                                                  limit=min(limit, 500)):
-            state = await _state(wf.id)
-            row: dict[str, object] = {"workflow_id": wf.id,
-                                      "temporal_status": wf.status.name if wf.status else None}
-            if state is not None:
-                row |= state.model_dump(mode="json", include={"status", "reason", "step"})
-                row |= {"repo": state.ref.repo, "run_id": state.ref.run_id,
-                        "run_attempt": state.ref.run_attempt, "evidence_ok": state.evidence_ok}
-            out.append(row)
-        return out
+        return await list_runs(temporal(), limit)
+
+    @app.get("/runs/{run_id}")
+    async def run_by_id(run_id: int, authorization: str | None = Header(None)) -> dict:
+        reads(authorization)
+        row = await run_page(temporal(), run_id)
+        if row is None:
+            raise HTTPException(404, "no such run")
+        return row
+
+    async def _review_by_id(run_id: int, approve: bool, review: ReviewRequest,
+                            authorization: str | None) -> dict:
+        require_token(settings, authorization)
+        decision = ReviewDecision(approve=approve, reviewer=review.reviewer, note=review.note)
+        try:
+            await review_run(temporal(), run_id, decision)
+        except LookupError:
+            raise HTTPException(404, "no such run") from None
+        except WorkflowUpdateFailedError as exc:
+            raise HTTPException(409, str(exc.cause or exc)) from None
+        except RPCError as exc:
+            raise HTTPException(404, f"no such run awaiting review: {exc}") from None
+        row = await run_page(temporal(), run_id)
+        assert row is not None
+        return row
+
+    @app.post("/runs/{run_id}/approve")
+    async def approve_by_id(run_id: int, review: ReviewRequest,
+                            authorization: str | None = Header(None)) -> dict:
+        return await _review_by_id(run_id, True, review, authorization)
+
+    @app.post("/runs/{run_id}/reject")
+    async def reject_by_id(run_id: int, review: ReviewRequest,
+                           authorization: str | None = Header(None)) -> dict:
+        return await _review_by_id(run_id, False, review, authorization)
 
     def _workflow_id(repo_owner: str, repo_name: str, run_id: int, attempt: int) -> str:
         return f"triage/{repo_owner}/{repo_name}/{run_id}/{attempt}"
@@ -301,7 +434,7 @@ def create_app(settings: Settings, client: Client | None = None) -> FastAPI:
     async def run_detail(owner: str, name: str, run_id: int, attempt: int,
                          authorization: str | None = Header(None)) -> dict:
         reads(authorization)
-        state = await _state(_workflow_id(owner, name, run_id, attempt))
+        state = await run_state(temporal(), _workflow_id(owner, name, run_id, attempt))
         if state is None:
             raise HTTPException(404, "no such run")
         return state.model_dump(mode="json")
@@ -373,6 +506,14 @@ def create_app(settings: Settings, client: Client | None = None) -> FastAPI:
     async def reject_delegation(origin_run: int, review: ReviewRequest,
                                 authorization: str | None = Header(None)) -> dict:
         return await _review_delegation(origin_run, False, review, authorization)
+
+    # The fixture browser, live triage, and a run's citations checked again.
+    # The router resolves the client per request: it exists only once the
+    # app has started.
+    async def verdict_of(run_id: int) -> tuple[Path, dict] | None:
+        return await run_verdict_source(temporal())(run_id)
+
+    app.include_router(dashboard_router(settings, runs=verdict_of))
 
     app.state.settings = settings
     return app
