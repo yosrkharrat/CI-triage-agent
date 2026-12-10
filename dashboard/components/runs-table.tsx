@@ -251,7 +251,7 @@ function ReplayTag({ name }: { name: string }) {
   return (
     <Link
       href={`/fixtures/${name}`}
-      className="label inline-flex shrink-0 items-center gap-1 rounded-sm bg-fg px-1.5 py-px font-display text-[10.5px] font-semibold text-bg"
+      className="label inline-flex shrink-0 items-center gap-1 rounded-sm bg-fg px-1.5 py-px font-pixel text-[10.5px] text-bg"
     >
       <svg viewBox="0 0 16 16" className="size-2" fill="currentColor" aria-hidden>
         <path d="M4 2.5v11l9-5.5z" />

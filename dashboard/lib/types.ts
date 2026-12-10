@@ -131,7 +131,26 @@ export type RunRecord = {
   workflow_id?: string;
   /** Why no delegation was started, when delegation is on. */
   delegation_reason?: string | null;
+  /** What the run was about, read from its capture; null until it is captured. */
+  run?: RunSummary | null;
 };
+
+/** A failed run's pull request, branch, workflow and failed jobs. */
+export type RunSummary = {
+  title: string | null;
+  workflow: string | null;
+  branch: string | null;
+  sha: string | null;
+  event: string | null;
+  actor: string | null;
+  created_at: string | null;
+  commit_message: string | null;
+  pull_requests: number[];
+  failed_jobs: string[];
+};
+
+/** A repository whose webhook sends its failed runs here. */
+export type ConnectedRepo = { repo: string; hook_id: number; connected_at: string };
 
 export type DelegationStatus =
   | "proposed"

@@ -25,11 +25,11 @@ export default async function FixturePage(props: PageProps<"/fixtures/[name]">) 
   return (
     <div className="space-y-10">
       <header>
-        <Link href="/" className="label text-[12px] text-muted hover:text-fg">
-          ← All runs
+        <Link href={DEMO ? "/" : "/lab"} className="label text-[12px] text-muted hover:text-fg">
+          {DEMO ? "← All runs" : "← Accuracy lab"}
         </Link>
         <div className="mt-3">
-          <h1 className="font-display text-[34px] font-semibold leading-tight tracking-[0.01em] sm:text-[40px]">
+          <h1 className="font-display text-[34px] leading-tight sm:text-[40px]">
             {d.repo}
             {d.workflow && <span className="font-medium text-muted"> · {d.workflow}</span>}
           </h1>

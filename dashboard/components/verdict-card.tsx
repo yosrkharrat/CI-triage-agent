@@ -30,7 +30,7 @@ export function VerdictCard({ v }: { v: CheckedVerdict }) {
       <section className="grid gap-5 p-5 sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-7">
         <div className="flex items-center gap-4 sm:flex-col sm:items-start sm:gap-2">
           <CategoryBadge category={verdict.category} />
-          <p className="font-display text-[44px] font-semibold leading-none tabular-nums">
+          <p className="font-display text-[44px] leading-none tabular-nums">
             {Math.round(verdict.confidence * 100)}
             <span className="text-[22px] text-muted">%</span>
           </p>
