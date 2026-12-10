@@ -296,7 +296,8 @@ class TriageWorkflow:
             return False
         req = DelegationRequest(
             origin=capture, verdict=diagnosis.verdict, trail=diagnosis.trail, pull=target.pull,
-            failed_jobs=target.failed_jobs, command=target.command, files=target.files,
+            failed_jobs=target.failed_jobs, command=target.command, setup=target.setup,
+            files=target.files,
             mode=opts.delegate, model=opts.model, post_comments=opts.post_comments,
             max_attempts=opts.delegate_attempts, deadline=opts.delegate_deadline,
             proposal_deadline=opts.proposal_deadline,

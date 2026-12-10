@@ -77,6 +77,8 @@ It waits hours for events from outside, with deadlines: what Temporal is for.
   poll; a lost answer to an accepted dispatch can still start a second run.
 - A run of the fix workflow from an earlier attempt is ignored by its attempt
   number, read from the run name; a redelivered run is judged once.
-- Not run end to end on ci-triage-demo yet. The workflows are tested on a dev
-  server with stub activities, the activities against the SQLite engine's fake
-  GitHub, and a recorded history replays.
+- Run end to end on ci-triage-demo on 10 Dec 2026: one regression, fixed on
+  the first attempt (`reports/temporal-delegation-e2e-2026-12-10.md`). The
+  workflows are also tested on a dev server with stub activities, the
+  activities against the SQLite engine's fake GitHub, and a recorded history
+  replays.

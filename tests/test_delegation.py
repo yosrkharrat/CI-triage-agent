@@ -103,6 +103,7 @@ class FakeGitHub:
         self.jobs_: dict[int, list[Job]] = {}
         self.diffs: dict[str, list[ChangedFile]] = {}
         self.trial: PatchTrial | None = None
+        self.trial_setups: list[str] = []
         self.said: str | None = None
         self.fail_dispatch: Exception | None = None
         #: What the planner returns. No plan by default, as before it existed.
@@ -149,7 +150,8 @@ class FakeGitHub:
     def compare(self, on, base, head):
         return self.diffs.get(head, HONEST), False
 
-    def try_fix(self, on, sha, command, base, head):
+    def try_fix(self, on, sha, command, base, head, setup=""):
+        self.trial_setups.append(setup)
         return self.trial
 
     def claude_said(self, on, run_id):
@@ -562,6 +564,20 @@ def test_the_sandbox_can_overrule_a_green_run(make):
     d = store.get_delegation(d.id)
     assert d.status is not DelegationStatus.FIXED
     assert any("sandbox" in v for v in d.history[0]["guard"])
+
+
+def test_the_patch_trial_replays_the_failing_jobs_setup(make, monkeypatch):
+    """The trial runs the job's earlier `run:` steps first, as the triage's own
+    reproduction does, read from the run the delegation is fixing."""
+    from ci_triage.tools import TriageContext
+
+    monkeypatch.setattr(TriageContext, "failing_setup", lambda self: "pip install pytest")
+    gh, client, store, worker, _rid, d = _dispatched(make)
+    with store._conn() as db:
+        db.execute("UPDATE delegations SET command = 'pytest' WHERE id = ?", (d.id,))
+    _push(gh, store, client, "c1")
+    _ci(gh, client, worker, "c1", _jobs())
+    assert gh.trial_setups == ["pip install pytest"]
 
 
 def test_comments_stay_off_when_posting_is_off(make):

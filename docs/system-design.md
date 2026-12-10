@@ -159,9 +159,6 @@ own throughput is not a concern at this volume.
 
 ## Not built yet
 
-- Delegation on the Temporal engine has not been run end to end on
-  ci-triage-demo yet; its workflows are tested against a dev server with stub
-  activities, and its rules are the SQLite engine's, which have been.
 - Sandbox egress allowlist; Terraform `plan`/`apply` from CI; worker
   versioning for rolling deploys.
 - Progress streaming to the dashboard from the workflow, and the review

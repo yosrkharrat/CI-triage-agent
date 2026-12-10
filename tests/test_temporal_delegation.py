@@ -137,6 +137,7 @@ class Stubs:
         if not self.eligible:
             return Target(ok=False, reason="pull request #7 comes from a fork")
         return Target(ok=True, reason="eligible", failed_jobs=["build"], command="make test",
+                      setup="pip install -e .",
                       pull=PullRef(number=7, head_ref="feature", head_sha=HEAD, base_ref="main"))
 
     @activity.defn(name="plan_fix")
@@ -290,6 +291,8 @@ def test_auto_hands_over_posts_the_diagnosis_and_reports_a_fix(env) -> None:  # 
     assert triaged.delegation is not None and triaged.delegation.endswith("/7")
     assert d.status is DelegationStatus.FIXED and d.closed_reason == "build passes now"
     assert d.reviewed_by == AUTO_REVIEWER and d.fix_pr == 99
+    # The patch trial replays what the failing job installed first.
+    assert stubs.judged[0].setup == "pip install -e ."
     [sent] = stubs.dispatches
     assert sent.payload["attempt"] == 1 and sent.payload["fix_branch"] == d.fix_branch
     assert "make test" in sent.payload["brief"]

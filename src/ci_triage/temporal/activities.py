@@ -208,7 +208,7 @@ class Activities:
         refusing a second delegation workflow with the PR's id.
         """
         from ci_triage.delegate import eligible, failed_job_names, fix_branch
-        from ci_triage.service import _brief_inputs
+        from ci_triage.service import _brief_inputs, failing_setup
 
         run, ref = req.capture.run, req.capture.ref
 
@@ -231,6 +231,8 @@ class Activities:
             return Target(
                 ok=True, reason="eligible", failed_jobs=failed_job_names(jobs),
                 command=command, files=files,
+                # Only with the job's own failing command, as for a reproduction.
+                setup=failing_setup(fixture) if command else "",
                 pull=PullRef(number=pull.number, head_ref=pull.head_ref, head_sha=pull.head_sha,
                              base_ref=pull.base_ref or None),
             )
@@ -318,7 +320,7 @@ class Activities:
                 self.pipeline, req.on, run, workflow_id=req.workflow_id, judged=set(req.judged),
                 fix_branch=req.fix_branch, pr_number=req.pr, head_sha=req.head_sha,
                 failed_jobs=req.failed_jobs, cited=req.cited, category=req.category,
-                command=req.command,
+                command=req.command, setup=req.setup,
             )
             g = j.guard
             return Judgement(
