@@ -292,3 +292,25 @@ def test_checking_needs_a_verdict(client: TestClient):
     url = f"/api/fixtures/{FIXTURE.name}/check"
     assert client.post(url, json={"verdict": {"category": "nope"}}, headers=AUTH).status_code == 422
     assert client.post(url, json={}).status_code == 401
+
+
+def test_a_verdict_can_come_from_another_engine(tmp_path: Path):
+    """The Temporal intake keeps no run table; it hands the router a lookup."""
+    from fastapi import FastAPI
+
+    from ci_triage.api import dashboard_router
+
+    line_no, quote = _a_real_line()
+    verdict = _verdict_citing(line_no, quote)
+
+    async def lookup(run: int):  # type: ignore[no-untyped-def]
+        return (FIXTURE, verdict) if run == 42 else None
+
+    api = FastAPI()
+    api.include_router(dashboard_router(Settings(webhook_secret="s", review_token="t"),
+                                        runs=lookup))
+    client = TestClient(api)
+    auth = {"Authorization": "Bearer t"}
+    body = client.get("/api/runs/42/verdict", headers=auth).json()
+    assert body["evidence_ok"] is True and [c["ok"] for c in body["checks"]] == [True]
+    assert client.get("/api/runs/43/verdict", headers=auth).status_code == 404

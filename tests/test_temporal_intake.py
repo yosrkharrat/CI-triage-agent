@@ -231,3 +231,37 @@ def test_the_agent_tool_setting_reads_from_the_environment(monkeypatch):
     assert Settings.from_env().sandbox_tool is True
     monkeypatch.delenv("CI_TRIAGE_SANDBOX_TOOL")
     assert Settings.from_env().sandbox_tool is False
+
+
+# -- the dashboard's contract ------------------------------------------------
+
+#: `RunRecord` in dashboard/lib/types.ts: what the review queue reads.
+DASHBOARD_RUN = {"id", "repo", "run_id", "run_attempt", "html_url", "status", "attempts",
+                 "received_at", "updated_at", "fixture", "verdict", "route", "reason",
+                 "evidence_ok", "comment", "comment_url", "error", "reviewed_by", "reviewed_at",
+                 "review_note", "kind", "delegation", "trail"}
+
+
+def test_a_run_reads_as_the_dashboards_run_record() -> None:
+    from datetime import UTC, datetime
+
+    from ci_triage.store import Status
+    from ci_triage.temporal.contracts import RunState
+    from ci_triage.temporal.intake import run_record
+
+    ref = RunRef(repo=REPO, run_id=555, run_attempt=2, html_url="https://x")
+    state = RunState(ref=ref, status=Status.AWAITING_REVIEW, updated_at=datetime.now(UTC),
+                     fixture="captures/x", delegation="delegation/o/r/7")
+    row = run_record(state, workflow_id=ref.workflow_id, started=None, temporal_status="RUNNING")
+    assert set(row) >= DASHBOARD_RUN
+    assert (row["id"], row["status"], row["fixture"]) == (555, "awaiting_review", "captures/x")
+    # The delegation is addressed by the failed run it fixes, as on /delegations.
+    assert row["delegation"] == 555 and row["workflow_id"] == ref.workflow_id
+
+
+def test_the_dashboards_api_is_served_by_this_engine_too() -> None:
+    client, _ = app()
+    with client:
+        assert client.get("/api/fixtures").status_code == 401
+        r = client.get("/api/fixtures", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert r.status_code == 200 and isinstance(r.json(), list)

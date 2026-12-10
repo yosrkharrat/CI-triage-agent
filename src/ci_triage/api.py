@@ -27,7 +27,7 @@ from __future__ import annotations
 import hmac
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -164,13 +164,21 @@ def _verdict_payload(ctx: Any, verdict: Verdict, usage: Any = None) -> dict:
     }
 
 
+#: How an engine without a run table finds a run's capture and verdict:
+#: `(fixture, verdict as JSON)`, or None.
+RunLookup = Callable[[int], Awaitable[tuple[Path, dict] | None]]
+
+
 def dashboard_router(
     settings: Settings,
     store: Store | None = None,
     *,
+    runs: RunLookup | None = None,
     fixtures: Path | None = None,
     reports: Path | None = None,
 ) -> APIRouter:
+    """The routes the dashboard reads besides the review queue. A run's verdict
+    comes from `store` on the SQLite engine, from `runs` on the Temporal one."""
     fixtures = fixtures or FIXTURES
     reports = reports or REPORTS
     roots = [fixtures, settings.capture_root]
@@ -336,7 +344,7 @@ def dashboard_router(
         return adapter.streaming_response(adapter.transform_stream(events(), on_complete=on_complete))
 
     @router.get("/runs/{run}/verdict")
-    def run_verdict(run: int) -> dict:
+    async def run_verdict(run: int) -> dict:
         """A queued verdict with each citation checked again against its capture.
 
         The run's row keeps only whether every citation held. A reviewer
@@ -346,10 +354,15 @@ def dashboard_router(
         from ci_triage.models import Verdict
         from ci_triage.tools import TriageContext
 
-        record = store.get(run) if store is not None else None
-        if record is None or record.verdict is None or record.fixture is None:
+        found: tuple[Path, dict] | None = None
+        if runs is not None:
+            found = await runs(run)
+        elif store is not None and (record := store.get(run)) is not None \
+                and record.verdict is not None and record.fixture is not None:
+            found = Path(record.fixture), record.verdict
+        if found is None:
             raise HTTPException(404, "no verdict for that run")
-        ctx = TriageContext(Path(record.fixture))
-        return {"model": settings.model or "", **_verdict_payload(ctx, Verdict.model_validate(record.verdict))}
+        ctx = TriageContext(found[0])
+        return {"model": settings.model or "", **_verdict_payload(ctx, Verdict.model_validate(found[1]))}
 
     return router

@@ -190,7 +190,7 @@ class TriageWorkflow:
             retry_policy=GITHUB_RETRY,
         )
 
-        self._move(step="diagnose")
+        self._move(step="diagnose", fixture=capture.fixture)
         diagnosis: Diagnosis = await workflow.execute_activity(
             "diagnose", DiagnoseRequest(capture=capture, model=opts.model, sandbox=opts.sandbox),
             result_type=Diagnosis,

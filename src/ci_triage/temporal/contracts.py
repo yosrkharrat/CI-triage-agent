@@ -162,6 +162,8 @@ class RunState(BaseModel):
     review_note: str | None = None
     failure: Failure | None = None
     updated_at: datetime | None = None
+    #: Where the run was captured: what its citations are checked against.
+    fixture: str | None = None
     #: The delegation workflow this run started, when it started one.
     delegation: str | None = None
     #: Why it started none, when delegation is on.

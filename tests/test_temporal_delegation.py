@@ -642,3 +642,34 @@ def test_the_routes_tell_two_delegations_on_one_pull_request_apart(env) -> None:
     assert origins == {first_run, first_run + 1}
     assert a[0] == b[0] and a[1] != b[1]  # one id, two runs
     assert first_state is not None and first_state.origin_run == first_run
+
+
+def test_the_review_queue_finds_reads_and_approves_a_run_by_its_github_id(env) -> None:  # type: ignore[no-untyped-def]
+    """The dashboard knows a run by its GitHub run id; the intake resolves
+    that to the newest attempt's workflow, against the real server."""
+    from ci_triage.temporal.intake import find_run, review_run, run_page, run_verdict_source
+
+    stubs = Stubs()
+
+    async def go(client: Client) -> tuple[dict, tuple, RunState]:
+        rig = Rig(client, stubs)
+        run_id = 100 + uuid.uuid4().int % 10**6
+        async with rig.worker:
+            h = await rig.triage(opts("off"), run_id=run_id)
+            await rig.triage_until(h, Status.AWAITING_REVIEW)
+            for _ in range(100):  # visibility trails the start by a moment
+                if await find_run(client, run_id) is not None:
+                    break
+                await asyncio.sleep(0.1)
+            row = await run_page(client, run_id)
+            found = await run_verdict_source(client)(run_id)
+            done = await review_run(client, run_id,
+                                    ReviewDecision(approve=True, reviewer="octocat"))
+            assert row is not None and found is not None
+            return row, found, done
+
+    row, (fixture, verdict), done = run_in(env, go)
+    assert row["status"] == "awaiting_review" and row["fixture"] == str(FIXTURE)
+    assert row["verdict"]["category"] == "regression" and row["delegations"] == []
+    assert fixture == FIXTURE and verdict["category"] == "regression"
+    assert done.status is Status.POSTED and done.reviewed_by == "octocat"
