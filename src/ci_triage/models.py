@@ -119,6 +119,8 @@ class HistoricalRun(BaseModel):
 
     id: int
     name: str | None = None
+    display_title: str | None = None
+    head_branch: str | None = None
     run_attempt: int = 1
     status: str
     conclusion: str | None = None

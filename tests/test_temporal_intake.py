@@ -12,6 +12,7 @@ import pytest
 pytest.importorskip("temporalio")
 
 from fastapi.testclient import TestClient
+from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
@@ -50,14 +51,21 @@ class FakeTemporal:
         self.started: dict[str, tuple[RunRef, TriageOptions]] = {}
         self.delegations = delegations or []
         self.signals: list[tuple[str, str, object]] = []
+        #: Workflows that closed without finishing: failed, cancelled, terminated.
+        self.failed: set[str] = set()
 
     def get_workflow_handle(self, id: str) -> _Handle:
         return _Handle(self, id)
 
     async def start_workflow(self, name, *, args, id, task_queue, id_reuse_policy):  # type: ignore[no-untyped-def]
         assert name == "triage"
-        if id in self.started:
+        # A closed run that failed or was cancelled may start again, as the
+        # server allows, under ALLOW_DUPLICATE_FAILED_ONLY only.
+        retry = (id in self.failed
+                 and id_reuse_policy == WorkflowIDReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY)
+        if id in self.started and not retry:
             raise WorkflowAlreadyStartedError(id, "triage")
+        self.failed.discard(id)
         self.started[id] = (args[0], args[1])
 
     def list_workflows(self, query, limit):  # type: ignore[no-untyped-def]
@@ -265,3 +273,90 @@ def test_the_dashboards_api_is_served_by_this_engine_too() -> None:
         assert client.get("/api/fixtures").status_code == 401
         r = client.get("/api/fixtures", headers={"Authorization": f"Bearer {TOKEN}"})
     assert r.status_code == 200 and isinstance(r.json(), list)
+
+
+# -- connected repositories ----------------------------------------------------
+
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+
+def repos_app(tmp_path: Path, runs: list | None = None):  # type: ignore[no-untyped-def]
+    from test_repos import FakeGitHub
+
+    fake, gh = FakeTemporal(), FakeGitHub(runs=runs)
+    settings = Settings(webhook_secret=SECRET, review_token=TOKEN, model="groq:openai/gpt-oss-120b",
+                        hook_url="https://smee.io/x", capture_root=tmp_path / "runs")
+    client = TestClient(create_app(settings, client=fake, github=lambda: gh))  # type: ignore[arg-type]
+    return client, fake, gh
+
+
+def test_repos_need_the_token(tmp_path: Path) -> None:
+    client, _, gh = repos_app(tmp_path)
+    with client:
+        assert client.get("/repos").status_code == 401
+        assert client.post("/repos", json={"repo": "me/app"}).status_code == 401
+    assert gh.created == []
+
+
+def test_connecting_a_repo_creates_its_webhook_and_lists_it(tmp_path: Path) -> None:
+    client, _, gh = repos_app(tmp_path)
+    with client:
+        r = client.post("/repos", json={"repo": "me/app"}, headers=AUTH)
+        assert r.status_code == 200 and r.json()["created"] is True
+        assert [x["repo"] for x in client.get("/repos", headers=AUTH).json()] == ["me/app"]
+    assert gh.created == [("me/app", "https://smee.io/x", SECRET, ["workflow_run", "pull_request"])]
+
+
+def test_a_bad_repo_name_is_refused(tmp_path: Path) -> None:
+    client, _, gh = repos_app(tmp_path)
+    with client:
+        assert client.post("/repos", json={"repo": "../x"}, headers=AUTH).status_code == 422
+    assert gh.created == []
+
+
+def test_catching_up_starts_one_triage_per_recent_failure_once(tmp_path: Path) -> None:
+    from test_repos import _run
+
+    client, fake, _ = repos_app(tmp_path, runs=[_run(3, 1), _run(2, 2), _run(1, 30)])
+    with client:
+        first = client.post("/repos/me/app/catch-up", json={"hours": 24, "limit": 5}, headers=AUTH)
+        again = client.post("/repos/me/app/catch-up", json={"hours": 24, "limit": 5}, headers=AUTH)
+    assert first.json()["queued"] == ["triage/me/app/3/1", "triage/me/app/2/1"]
+    assert again.json() == {"queued": [], "duplicate": ["triage/me/app/3/1", "triage/me/app/2/1"]}
+    assert set(fake.started) == {"triage/me/app/3/1", "triage/me/app/2/1"}
+
+
+def test_a_run_record_says_what_the_run_was_about() -> None:
+    from datetime import UTC, datetime
+
+    from ci_triage.store import Status
+    from ci_triage.temporal.contracts import RunState
+    from ci_triage.temporal.intake import run_record
+
+    ref = RunRef(repo=REPO, run_id=555, run_attempt=1, html_url="https://x")
+    state = RunState(ref=ref, status=Status.POSTED, updated_at=datetime.now(UTC), fixture=str(FIXTURE))
+    row = run_record(state, workflow_id=ref.workflow_id, started=None, temporal_status="COMPLETED")
+    assert row["run"]["workflow"] and row["run"]["failed_jobs"]
+    queued = RunState(ref=ref, status=Status.QUEUED)
+    assert run_record(queued, workflow_id=ref.workflow_id, started=None,
+                      temporal_status="RUNNING")["run"] is None
+
+
+def test_catching_up_starts_again_a_run_that_was_cancelled_but_not_one_that_finished(
+        tmp_path: Path) -> None:
+    from test_repos import _run
+
+    client, fake, _ = repos_app(tmp_path, runs=[_run(3, 1), _run(2, 2)])
+    with client:
+        client.post("/repos/me/app/catch-up", json={}, headers=AUTH)
+        fake.failed.add("triage/me/app/3/1")  # cancelled, say, while stuck on a quota
+        r = client.post("/repos/me/app/catch-up", json={}, headers=AUTH)
+    assert r.json() == {"queued": ["triage/me/app/3/1"], "duplicate": ["triage/me/app/2/1"]}
+
+
+def test_a_webhook_never_starts_a_closed_run_again() -> None:
+    client, fake = app()
+    with client:
+        post(client, payload())
+        fake.failed.add("triage/Agence-OOO/sweep/30005725094/1")
+        assert post(client, payload()).json() == {"ok": True, "duplicate": True}

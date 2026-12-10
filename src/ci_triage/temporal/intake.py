@@ -19,15 +19,16 @@ PR's. A delegation that no longer runs is not found, and the event is ignored.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException, Request
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from temporalio.client import Client, WorkflowExecutionStatus, WorkflowUpdateFailedError
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
@@ -35,6 +36,8 @@ from temporalio.service import RPCError
 
 from ci_triage.api import RunLookup, dashboard_router, require_token
 from ci_triage.delegate import FIX_BRANCH
+from ci_triage.github import GitHubClient, GitHubError
+from ci_triage.repos import HookWriter, RepoStore, connect, run_summary, to_catch_up
 from ci_triage.service import (
     TRIAGE_CONCLUSIONS,
     ReviewRequest,
@@ -149,6 +152,8 @@ def run_record(state: RunState, *, workflow_id: str, started: datetime | None,
         "trail": state.trail,
         "workflow_id": workflow_id, "temporal_status": temporal_status, "step": state.step,
         "delegation_reason": state.delegation_reason,
+        # What the run was about, from its capture; None until it is captured.
+        "run": run_summary(state.fixture),
     }
 
 
@@ -190,7 +195,9 @@ async def run_page(client: Client, run_id: int) -> dict | None:
     row = run_record(state, workflow_id=wf_id, started=desc.start_time,
                      temporal_status=desc.status.name if desc.status else None)
     delegations = []
-    found = await find_delegation(client, run_id) if state.delegation else None
+    # Looked up whatever the newest attempt did: a delegation is addressed by
+    # the run, and a re-run that started none must not hide the one before it.
+    found = await find_delegation(client, run_id)
     if found and (d := await delegation_state(client, *found)) is not None:
         delegations.append(d.model_dump(mode="json"))
     row["delegations"] = delegations
@@ -262,8 +269,27 @@ async def list_delegations(client: Client, limit: int) -> list[DelegationState]:
     return out
 
 
-def create_app(settings: Settings, client: Client | None = None) -> FastAPI:
+class ConnectRequest(BaseModel):
+    repo: str
+
+
+class CatchUpRequest(BaseModel):
+    hours: int = Field(24, ge=1, le=24 * 7)
+    #: Each triage spends model quota (about 19k tokens), so a few at a time.
+    limit: int = Field(5, ge=1, le=20)
+
+
+def create_app(settings: Settings, client: Client | None = None,
+               github: Callable[[], HookWriter] | None = None) -> FastAPI:
     holder: dict[str, Client] = {}
+    store = RepoStore(settings.capture_root.parent / "repos.json")
+
+    def gh() -> HookWriter:
+        if github is not None:
+            return github()
+        if not settings.github_token:
+            raise HTTPException(503, "connecting a repo needs GITHUB_TOKEN (repo scope)")
+        return GitHubClient(settings.github_token)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -515,6 +541,61 @@ def create_app(settings: Settings, client: Client | None = None) -> FastAPI:
     async def reject_delegation(origin_run: int, review: ReviewRequest,
                                 authorization: str | None = Header(None)) -> dict:
         return await _review_delegation(origin_run, False, review, authorization)
+
+    # -- connected repositories ----------------------------------------------
+
+    @app.get("/repos")
+    async def repos(authorization: str | None = Header(None)) -> list[dict]:
+        reads(authorization)
+        return store.list()
+
+    @app.post("/repos")
+    async def connect_repo(body: ConnectRequest,
+                           authorization: str | None = Header(None)) -> dict:
+        """Create the repo's webhook (or find it) and remember the repo."""
+        require_token(settings, authorization)
+        if not settings.hook_url:
+            raise HTTPException(503, "set CI_TRIAGE_SMEE_URL (or CI_TRIAGE_HOOK_URL): "
+                                     "the URL GitHub should post failed runs to")
+        try:
+            return await asyncio.to_thread(connect, gh(), store, body.repo,
+                                           hook_url=settings.hook_url,
+                                           secret=settings.webhook_secret)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        except GitHubError as exc:
+            raise HTTPException(502, f"GitHub refused: {exc}") from None
+
+    @app.post("/repos/{owner}/{name}/catch-up")
+    async def catch_up_repo(owner: str, name: str, body: CatchUpRequest,
+                            authorization: str | None = Header(None)) -> dict:
+        """Triage the repo's recent failed runs, which no webhook reported."""
+        require_token(settings, authorization)
+        try:
+            runs = await asyncio.to_thread(to_catch_up, gh(), f"{owner}/{name}",
+                                           hours=body.hours, limit=body.limit)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        except GitHubError as exc:
+            raise HTTPException(502, f"GitHub refused: {exc}") from None
+        queued: list[str] = []
+        duplicate: list[str] = []
+        for run in runs:
+            ref = RunRef(repo=f"{owner}/{name}", run_id=run.id, run_attempt=run.run_attempt,
+                         html_url=run.html_url)
+            try:
+                await temporal().start_workflow(
+                    "triage", args=[ref, options(settings)], id=ref.workflow_id,
+                    task_queue=TASK_QUEUE,
+                    # Asked for by a person: a run that was cancelled or failed
+                    # (stuck on a used-up quota, say) may start again; one that
+                    # finished stays refused. Webhooks keep REJECT_DUPLICATE.
+                    id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
+                )
+                queued.append(ref.workflow_id)
+            except WorkflowAlreadyStartedError:
+                duplicate.append(ref.workflow_id)
+        return {"queued": queued, "duplicate": duplicate}
 
     # The fixture browser, live triage, and a run's citations checked again.
     # The router resolves the client per request: it exists only once the
