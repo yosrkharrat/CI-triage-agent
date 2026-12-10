@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 from ci_triage.guard import rules
 from ci_triage.models import (
@@ -31,8 +31,15 @@ from ci_triage.models import (
     WorkflowRun,
 )
 
-if TYPE_CHECKING:
-    from ci_triage.agent import TriageResult
+
+class Diagnosed(Protocol):
+    """What eligibility reads off a diagnosis. A `TriageResult` is one; so is
+    the Temporal workflow's verdict with its checked citations."""
+
+    @property
+    def verdict(self) -> Verdict: ...
+    @property
+    def evidence_ok(self) -> bool: ...
 
 #: Categories whose fix is a change Claude can make. A `dependency` fix is
 #: often an action pinned under `.github/workflows/`, which the guard allows
@@ -91,7 +98,7 @@ class PullInfo:
 # --------------------------------------------------------------------------
 
 
-def worth_a_look(result: TriageResult) -> tuple[bool, str]:
+def worth_a_look(result: Diagnosed) -> tuple[bool, str]:
     """The checks that need nothing but the verdict, so a run that fails one
     costs no API call to find its pull request."""
     v = result.verdict
@@ -105,7 +112,7 @@ def worth_a_look(result: TriageResult) -> tuple[bool, str]:
 
 
 def eligible(
-    result: TriageResult,
+    result: Diagnosed,
     run: WorkflowRun,
     pull: PullInfo | None,
     *,

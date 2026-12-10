@@ -13,21 +13,46 @@ pytest.importorskip("temporalio")
 
 from fastapi.testclient import TestClient
 from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.service import RPCError, RPCStatusCode
 
 from ci_triage.service import Settings
-from ci_triage.temporal.contracts import RunRef, TriageOptions
+from ci_triage.temporal.contracts import FixRun, RunRef, TriageOptions
 from ci_triage.temporal.intake import create_app
 
 FIXTURE = Path(__file__).resolve().parent.parent / "fixtures" / "sweep__30005725094"
 SECRET, TOKEN = "s3cret", "t0ken"
 
 
+class _Listed:
+    def __init__(self, id: str, memo: dict) -> None:
+        self.id, self._memo = id, memo
+
+    async def memo(self) -> dict:
+        return self._memo
+
+
+class _Handle:
+    def __init__(self, fake: FakeTemporal, id: str) -> None:
+        self.fake, self.id = fake, id
+
+    async def signal(self, name: str, arg: object = None) -> None:
+        if self.id not in dict(self.fake.delegations):
+            raise RPCError("workflow not found", RPCStatusCode.NOT_FOUND, b"")
+        self.fake.signals.append((self.id, name, arg))
+
+
 class FakeTemporal:
     """Stands in for `temporalio.client.Client`: records starts, refuses a
-    second start of the same id as the server does."""
+    second start of the same id as the server does, lists the running
+    delegations it was given, and records the signals sent to them."""
 
-    def __init__(self) -> None:
+    def __init__(self, delegations: list[tuple[str, dict]] | None = None) -> None:
         self.started: dict[str, tuple[RunRef, TriageOptions]] = {}
+        self.delegations = delegations or []
+        self.signals: list[tuple[str, str, object]] = []
+
+    def get_workflow_handle(self, id: str) -> _Handle:
+        return _Handle(self, id)
 
     async def start_workflow(self, name, *, args, id, task_queue, id_reuse_policy):  # type: ignore[no-untyped-def]
         assert name == "triage"
@@ -36,11 +61,14 @@ class FakeTemporal:
         self.started[id] = (args[0], args[1])
 
     def list_workflows(self, query, limit):  # type: ignore[no-untyped-def]
-        async def none():  # type: ignore[no-untyped-def]
-            return
-            yield
+        listed = ([_Listed(i, m) for i, m in self.delegations]
+                  if "'delegation'" in query else [])
 
-        return none()
+        async def each():  # type: ignore[no-untyped-def]
+            for wf in listed:
+                yield wf
+
+        return each()
 
 
 def payload(**run) -> dict:  # type: ignore[no-untyped-def]
@@ -56,10 +84,11 @@ def post(client: TestClient, body: dict, event: str = "workflow_run", secret: st
                        headers={"X-GitHub-Event": event, "X-Hub-Signature-256": sig})
 
 
-def app(token: str | None = TOKEN, post_comments: bool = True):  # type: ignore[no-untyped-def]
-    fake = FakeTemporal()
+def app(token: str | None = TOKEN, post_comments: bool = True,  # type: ignore[no-untyped-def]
+        delegations: list[tuple[str, dict]] | None = None, delegate: str = "off"):
+    fake = FakeTemporal(delegations)
     settings = Settings(webhook_secret=SECRET, review_token=token, post_comments=post_comments,
-                        model="groq:openai/gpt-oss-120b")
+                        model="groq:openai/gpt-oss-120b", delegate=delegate)
     return TestClient(create_app(settings, client=fake)), fake  # type: ignore[arg-type]
 
 
@@ -118,10 +147,70 @@ def test_runs_stay_open_for_local_use_without_a_token() -> None:
         assert client.get("/runs").status_code == 200
 
 
-def test_delegation_is_refused_rather_than_silently_dropped() -> None:
-    settings = Settings(webhook_secret=SECRET, delegate="review")
-    with pytest.raises(RuntimeError, match="SQLite engine"):
-        create_app(settings, client=FakeTemporal())  # type: ignore[arg-type]
+REPO = "Agence-OOO/sweep"
+WORKFLOW = 318871659
+DELEGATION = ("delegation/Agence-OOO/sweep/7", {
+    "repo": REPO, "fix_branch": "ci-triage/fix-123", "origin_run": 123, "workflow_id": WORKFLOW,
+})
+
+
+def test_delegation_settings_reach_the_workflow_it_starts() -> None:
+    client, fake = app(delegate="review")
+    with client:
+        post(client, payload())
+    _, opts = fake.started["triage/Agence-OOO/sweep/30005725094/1"]
+    assert opts.delegate == "review" and opts.delegate_attempts == 2
+
+
+def test_a_run_on_a_fix_branch_is_signalled_to_its_delegation_not_triaged() -> None:
+    client, fake = app(delegations=[DELEGATION], delegate="auto")
+    with client:
+        r = post(client, payload(id=555, head_branch="ci-triage/fix-123", conclusion="success"))
+    assert r.json()["follow_up"] == DELEGATION[0]
+    assert not fake.started
+    [(wf, name, run)] = fake.signals
+    assert (wf, name) == (DELEGATION[0], "fix_run")
+    assert isinstance(run, FixRun) and run.run_id == 555 and not run.fix_workflow
+
+
+def test_a_fix_branch_with_no_running_delegation_is_ignored() -> None:
+    client, fake = app(delegations=[], delegate="auto")
+    with client:
+        r = post(client, payload(head_branch="ci-triage/fix-123"))
+    assert "no open delegation" in r.json()["ignored"]
+    assert not fake.started and not fake.signals
+
+
+def test_only_the_workflow_that_failed_is_followed_on_the_fix_branch() -> None:
+    client, fake = app(delegations=[DELEGATION], delegate="auto")
+    with client:
+        r = post(client, payload(head_branch="ci-triage/fix-123", workflow_id=WORKFLOW + 1))
+    assert "not the workflow" in r.json()["ignored"]
+    assert not fake.signals
+
+
+def test_the_fix_workflow_run_is_signalled_with_its_attempt() -> None:
+    client, fake = app(delegations=[DELEGATION], delegate="auto")
+    name = "ci-triage fix ci-triage/fix-123 attempt 2"
+    with client:
+        r = post(client, payload(id=777, event="repository_dispatch", head_branch="main",
+                                 name=name, display_title=name, conclusion="success"))
+    assert r.json()["fix_workflow"] == DELEGATION[0]
+    [(_, name_, run)] = fake.signals
+    assert name_ == "fix_run" and run.fix_workflow and run.attempt == 2  # type: ignore[union-attr]
+
+
+def test_a_push_to_the_pull_request_wakes_its_delegation() -> None:
+    client, fake = app(delegations=[DELEGATION], delegate="auto")
+    event = {"action": "synchronize", "pull_request": {"number": 7},
+             "repository": {"full_name": REPO}}
+    with client:
+        r = post(client, event, event="pull_request")
+        opened = post(client, {**event, "action": "opened"}, event="pull_request")
+        other = post(client, {**event, "pull_request": {"number": 8}}, event="pull_request")
+    assert r.json()["signalled"] == DELEGATION[0]
+    assert fake.signals == [(DELEGATION[0], "pull_changed", None)]
+    assert "ignored" in opened.json() and "no delegation" in other.json()["ignored"]
 
 
 def test_a_sandbox_reproduces_after_the_verdict_but_is_no_agent_tool():

@@ -701,10 +701,20 @@ def delegation_marker(delegation: int) -> str:
 
 def render_delegation_note(d: Delegation, headline: str, detail: str = "") -> str:
     """The one comment a delegation keeps on the PR, edited as it moves."""
-    lines = [delegation_marker(d.id), f"### ci-triage fix: {headline}", ""]
+    return render_note(
+        delegation_marker(d.id), headline, detail, plan=_plan_of(d), fix_branch=d.fix_branch,
+        fix_pr=d.fix_pr, attempt=d.attempt, max_attempts=d.max_attempts,
+    )
+
+
+def render_note(
+    marker: str, headline: str, detail: str = "", *, plan: FixPlan | None, fix_branch: str,
+    fix_pr: int | None, attempt: int, max_attempts: int,
+) -> str:
+    """A delegation's PR comment, from its parts: shared by both engines."""
+    lines = [marker, f"### ci-triage fix: {headline}", ""]
     if detail:
         lines += [detail, ""]
-    plan = _plan_of(d)
     if plan is not None and plan.feasible:
         from ci_triage.planner import render_plan
 
@@ -712,10 +722,10 @@ def render_delegation_note(d: Delegation, headline: str, detail: str = "") -> st
             "<details><summary>The plan Claude was given, checked against the code</summary>",
             "", render_plan(plan), "", "</details>", "",
         ]
-    branch = f"`{d.fix_branch}`"
-    where = f"draft PR #{d.fix_pr}" if d.fix_pr else f"branch {branch}"
+    branch = f"`{fix_branch}`"
+    where = f"draft PR #{fix_pr}" if fix_pr else f"branch {branch}"
     lines.append(
-        f"<sub>Attempt {max(d.attempt, 1)} of {d.max_attempts} · {where} · ci-triage reports a "
+        f"<sub>Attempt {max(attempt, 1)} of {max_attempts} · {where} · ci-triage reports a "
         "fix only when the failing jobs pass on the fix branch's latest commit, nothing else "
         "fails, and the diff deletes, skips and reconfigures no test.</sub>"
     )
@@ -1067,29 +1077,124 @@ def _fix_workflow_done(
     when it cannot fix the failure within the rules: that is a failed attempt
     too, and the run's log holds its reason.
     """
+    before = next((h["sha"] for h in reversed(d.history) if h.get("sha")), d.head_sha)
+    done = fix_workflow_outcome(pipeline, d, run, fix_branch=d.fix_branch, before=before,
+                                attempt=d.attempt)
+    if done.pushed:
+        assert done.head is not None
+        return f"attempt {d.attempt}: Claude pushed {done.head[:8]}; waiting for its CI"
+    assert done.entry is not None
+    return _attempt_failed(d, done.entry, record.run_id, run.html_url, None, store, pipeline,
+                           settings)
+
+
+@dataclass(frozen=True)
+class FixWorkflowOutcome:
+    """What a finished run of the fix workflow says about an attempt."""
+
+    pushed: bool
+    #: The fix branch's head, when Claude pushed.
+    head: str | None = None
+    #: The attempt's history entry, when it did not.
+    entry: dict | None = None
+
+
+def fix_workflow_outcome(
+    pipeline: Pipeline, on: Target, run: WorkflowRun, *, fix_branch: str, before: str,
+    attempt: int,
+) -> FixWorkflowOutcome:
+    """Judge a finished run of the fix workflow itself: shared by both engines.
+
+    A success that moved the fix branch past `before` means Claude pushed, and
+    the CI run on that commit decides. Anything else is a failed attempt, with
+    Claude's own last words when the run left them.
+    """
     if run.conclusion == "success":
-        head = pipeline.branch_head(d, d.fix_branch)
-        before = next((h["sha"] for h in reversed(d.history) if h.get("sha")), d.head_sha)
+        head = pipeline.branch_head(on, fix_branch)
         if head is not None and head != before:
-            return f"attempt {d.attempt}: Claude pushed {head[:8]}; waiting for its CI"
+            return FixWorkflowOutcome(pushed=True, head=head)
         outcome = "Claude finished without pushing a fix"
     else:
         outcome = f"the fix workflow ended {run.conclusion} before a fix was pushed"
     try:
-        said = pipeline.claude_said(d, record.run_id)
+        said = pipeline.claude_said(on, run.id)
     except RateLimited:
         raise
     except Exception:
-        log.warning("delegation %s: could not read what Claude concluded", d.id, exc_info=True)
+        log.warning("%s: could not read what Claude concluded on run %s", on.repo, run.id,
+                    exc_info=True)
         said = None
-    entry = {"attempt": d.attempt, "outcome": outcome, "run_id": record.run_id,
-             "html_url": run.html_url}
+    entry = {"attempt": attempt, "outcome": outcome, "run_id": run.id, "html_url": run.html_url}
     if said:
         # Claude's own words: shown to the next attempt, and on the PR. Data
         # from a model, quoted, never acted on by the service.
         entry["claude_said"] = said
         entry["outcome"] = f"{outcome}. It said: {said}"
-    return _attempt_failed(d, entry, record.run_id, run.html_url, None, store, pipeline, settings)
+    return FixWorkflowOutcome(pushed=False, entry=entry)
+
+
+@dataclass(frozen=True)
+class FixJudgement:
+    """Whether a CI run on the fix branch fixed the failure: shared by both engines.
+
+    `kind` is one of `ignore` (not a run that counts), `closed`, `superseded`
+    (the PR moved on), `fixed`, or `not_fixed`.
+    """
+
+    kind: str
+    reason: str
+    #: Every job that failed before passed and nothing else failed.
+    ci_passed: bool = False
+    guard: GuardResult | None = None
+    trial_note: str | None = None
+
+
+def judge_fix_run(
+    pipeline: Pipeline, on: Target, run: WorkflowRun, *, workflow_id: int, judged: set[str],
+    fix_branch: str, pr_number: int, head_sha: str, failed_jobs: list[str], cited: str,
+    category: str, command: str | None,
+) -> FixJudgement:
+    """Judge a completed CI run on a delegation's fix branch.
+
+    Only the workflow that failed counts, only on the fix branch's latest
+    commit, and only once per commit. A pass is checked by the diff guard and,
+    with a sandbox, by trying the patch; either can turn it into a failure.
+    """
+    if run.workflow_id != workflow_id:
+        return FixJudgement("ignore", "a different workflow; only the one that failed counts")
+    if run.head_sha in judged:
+        return FixJudgement("ignore", f"commit {run.head_sha[:8]} was already judged")
+    head = pipeline.branch_head(on, fix_branch)
+    if run.head_sha != head:
+        return FixJudgement("ignore", f"commit {run.head_sha[:8]} is not the fix branch's latest")
+    pull = pipeline.pull(on, pr_number)
+    if pull.state != "open":
+        return FixJudgement("closed", f"#{pr_number} was closed")
+    if pull.head_sha not in (head_sha, head):
+        return FixJudgement("superseded", f"#{pr_number} moved on to {pull.head_sha[:8]}; the "
+                                          f"fix was for {head_sha[:8]}")
+
+    jobs = pipeline.jobs(on, run.id)
+    fixed, why = check_fixed(jobs, failed_jobs)
+    if not fixed:
+        return FixJudgement("not_fixed", why)
+    files, truncated = pipeline.compare(on, head_sha, run.head_sha)
+    result = guard(files, truncated=truncated, cited=cited, allow_pins=allows_pins(category))
+    trial_note: str | None = None
+    if result.ok and command:
+        trial = pipeline.try_fix(on, head_sha, command, head_sha, run.head_sha)
+        if trial is not None:
+            trial_note = trial.verdict()
+            if trial.before.ran and not trial.before.passed and not trial.fixed:
+                result = GuardResult(
+                    (*result.violations, f"sandbox: {trial_note}"), result.flags, result.files)
+            elif not trial.fixed:
+                result = GuardResult(
+                    result.violations, (*result.flags, f"sandbox: {trial_note}"), result.files)
+    if result.ok:
+        return FixJudgement("fixed", why, ci_passed=True, guard=result, trial_note=trial_note)
+    return FixJudgement("not_fixed", "CI passed, but the diff guard failed", ci_passed=True,
+                        guard=result, trial_note=trial_note)
 
 
 def follow_up(record: RunRecord, store: Store, pipeline: Pipeline, settings: Settings) -> Status:
@@ -1110,63 +1215,44 @@ def follow_up(record: RunRecord, store: Store, pipeline: Pipeline, settings: Set
         run = pipeline.get_run(d, record.run_id)
         if is_fix_run(run):
             return checked(_fix_workflow_done(d, run, record, store, pipeline, settings))
-        if run.workflow_id != d.workflow_id:
-            return checked("a different workflow; only the one that failed counts")
-        if any(h.get("sha") == run.head_sha for h in d.history):
-            return checked(f"commit {run.head_sha[:8]} was already judged")
-        head = pipeline.branch_head(d, d.fix_branch)
-        if run.head_sha != head:
-            return checked(f"commit {run.head_sha[:8]} is not the fix branch's latest")
-        pull = pipeline.pull(d, d.pr_number)
-        if pull.state != "open":
-            _close(d, DelegationStatus.CLOSED, f"#{d.pr_number} was closed", store, pipeline, settings)
+        judged = {h["sha"] for h in d.history if h.get("sha")}
+        j = judge_fix_run(
+            pipeline, d, run, workflow_id=d.workflow_id, judged=judged, fix_branch=d.fix_branch,
+            pr_number=d.pr_number, head_sha=d.head_sha, failed_jobs=d.failed_jobs,
+            cited=d.cited or "", category=d.category, command=d.command,
+        )
+        if j.kind == "ignore":
+            return checked(j.reason)
+        if j.kind == "closed":
+            _close(d, DelegationStatus.CLOSED, j.reason, store, pipeline, settings)
             return checked(f"#{d.pr_number} is closed")
-        if pull.head_sha not in (d.head_sha, head):
-            _close(d, DelegationStatus.SUPERSEDED,
-                   f"#{d.pr_number} moved on to {pull.head_sha[:8]}; the fix was for "
-                   f"{d.head_sha[:8]}", store, pipeline, settings, "superseded")
+        if j.kind == "superseded":
+            _close(d, DelegationStatus.SUPERSEDED, j.reason, store, pipeline, settings,
+                   "superseded")
             return checked("the pull request moved on")
-
-        jobs = pipeline.jobs(d, record.run_id)
-        fixed, why = check_fixed(jobs, d.failed_jobs)
-        result: GuardResult | None = None
-        trial_note: str | None = None
-        if fixed:
-            files, truncated = pipeline.compare(d, d.head_sha, run.head_sha)
-            result = guard(files, truncated=truncated, cited=d.cited or "",
-                           allow_pins=allows_pins(d.category))
-            if result.ok and d.command:
-                trial = pipeline.try_fix(d, d.head_sha, d.command, d.head_sha, run.head_sha)
-                if trial is not None:
-                    trial_note = trial.verdict()
-                    if trial.before.ran and not trial.before.passed and not trial.fixed:
-                        result = GuardResult(
-                            (*result.violations, f"sandbox: {trial_note}"), result.flags, result.files
-                        )
-                    elif not trial.fixed:
-                        result = GuardResult(
-                            result.violations, (*result.flags, f"sandbox: {trial_note}"), result.files
-                        )
-            if result.ok:
-                moved = store.move(
-                    d.id, DelegationStatus.DISPATCHED, DelegationStatus.FIXED,
-                    guard_result=result.to_json(), last_run_id=record.run_id, closed_reason=why,
+        fixed, why = j.ci_passed, j.reason
+        result, trial_note = j.guard, j.trial_note
+        if j.kind == "fixed":
+            assert result is not None
+            moved = store.move(
+                d.id, DelegationStatus.DISPATCHED, DelegationStatus.FIXED,
+                guard_result=result.to_json(), last_run_id=record.run_id, closed_reason=why,
+            )
+            if moved is not None:
+                flags = "".join(f"\n- {f}" for f in result.flags)
+                _note(
+                    moved, "fix ready",
+                    f"[CI passed]({run.html_url}) on `{moved.fix_branch}`: {why}. The diff "
+                    f"guard passed{' (sandbox: ' + trial_note + ')' if trial_note else ''}."
+                    f"{chr(10) + 'For a reviewer:' + flags if flags else ''}\n\n"
+                    f"Review and merge {'draft PR #' + str(moved.fix_pr) if moved.fix_pr else 'it'}"
+                    f" into `{moved.head_branch}` if you accept it.",
+                    store, pipeline, settings,
                 )
-                if moved is not None:
-                    flags = "".join(f"\n- {f}" for f in result.flags)
-                    _note(
-                        moved, "fix ready",
-                        f"[CI passed]({run.html_url}) on `{moved.fix_branch}`: {why}. The diff "
-                        f"guard passed{' (sandbox: ' + trial_note + ')' if trial_note else ''}."
-                        f"{chr(10) + 'For a reviewer:' + flags if flags else ''}\n\n"
-                        f"Review and merge {'draft PR #' + str(moved.fix_pr) if moved.fix_pr else 'it'}"
-                        f" into `{moved.head_branch}` if you accept it.",
-                        store, pipeline, settings,
-                    )
-                return checked(f"fixed: {why}")
+            return checked(f"fixed: {why}")
 
         # Not fixed: by CI, or by the guard.
-        outcome = why if not fixed else "CI passed, but the diff guard failed"
+        outcome = why
         new_verdict: dict | None = None
         fixture: Path | None = None
         if not fixed and run.conclusion in TRIAGE_CONCLUSIONS:

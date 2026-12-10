@@ -160,13 +160,39 @@ These are costs paid while writing `workflow.py`, not general warnings.
    Now running it means the Temporal dev server, the intake and the worker,
    and testing the workflow end to end needs the dev server binary.
 
-## What has not moved
+## Delegation
 
-Delegation (handing a regression to Claude and following the fix through CI)
-still runs on the SQLite engine; the Temporal intake refuses to start with
-`CI_TRIAGE_DELEGATE` set. It is the better fit for Temporal of the two: it
-waits hours for CI with a deadline, which is a durable timer plus a signal from
-the webhook. It is the next thing to move, as a child workflow.
+Handing a fix to Claude and following it through CI runs here too, as a
+second workflow, `delegation` (`src/ci_triage/temporal/delegation.py`, ADR
+0015). The triage workflow starts it as a child, detached
+(`ParentClosePolicy.ABANDON`), once a verdict is eligible: the diagnosis is
+final in minutes, the fix takes hours.
+
+On the SQLite engine it was a state machine over a table, moved by a webhook
+handler that queued follow-up runs and a housekeeping loop that polled for
+approvals, pushes, closed PRs and deadlines. Here nothing polls:
+
+| SQLite engine | Temporal |
+| --- | --- |
+| unique index: one open delegation per PR | workflow id `delegation/<repo>/<pr>`: the server refuses a second while one runs |
+| follow-up rows queued by the webhook | the intake signals `fix_run` to the delegation, found by the fix branch in its memo |
+| housekeeping notices Claude's push | the fix workflow's own run is signalled; a push opens the draft PR then |
+| housekeeping notices a closed or pushed PR | a `pull_request` webhook signals `pull_changed` |
+| `deadline` column checked on each poll | a durable timer |
+| approving the delegation approves its diagnosis | the same, by a `vouch` signal to the triage workflow |
+| rejecting the diagnosis rejects a waiting delegation | the same, by a `diagnosis_rejected` signal to the delegation |
+| a follow-up that fails leaves the delegation open | a run that cannot be judged is skipped; the next one, or the deadline, decides |
+
+What decides "fixed" did not move, and is not copied: eligibility and the
+brief (`delegate.py`), the planner, and the judgement of a fix-branch run and
+of the fix workflow (`service.judge_fix_run`, `service.fix_workflow_outcome`)
+are the functions the SQLite engine calls.
+
+Two things are weaker than they could be. A missed `pull_request` webhook
+leaves a closed PR's delegation open until its next CI run or its deadline
+(two hours), where housekeeping would have noticed on its next poll. And a
+dispatch GitHub accepted but whose answer was lost is retried, which would
+start a second Claude run; it is retried at most three times.
 
 ## Running it
 

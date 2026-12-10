@@ -9,17 +9,24 @@ server, so a redelivered webhook changes nothing: the idempotency that was an
 This process holds no work. It can be restarted, or run as several replicas,
 without touching a triage in flight; the worker can be killed without losing
 a delivery.
+
+Delegation adds routing, not state. A completed run on a fix branch, or of the
+fix workflow, is signalled to the delegation it belongs to, found by the fix
+branch its workflow carries in its memo; a pull request that is pushed to,
+closed or reopened is signalled to the delegation on that PR, whose id is the
+PR's. A delegation that no longer runs is not found, and the event is ignored.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
 
 from fastapi import FastAPI, Header, HTTPException, Request
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from temporalio.client import Client, WorkflowExecutionStatus, WorkflowUpdateFailedError
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
@@ -37,11 +44,35 @@ from ci_triage.service import (
 )
 from ci_triage.temporal.contracts import (
     TASK_QUEUE,
+    DelegationState,
+    FixRun,
     ReviewDecision,
     RunRef,
     RunState,
     TriageOptions,
+    delegation_workflow_id,
 )
+
+#: The fix workflow's run name: `ci-triage fix <branch> attempt <n>`
+#: (examples/ci-triage-fix.yml).
+FIX_RUN_NAME = re.compile(r"(ci-triage/fix-\d+)(?: attempt (\d+))?")
+
+#: Pull request actions that can close a delegation or supersede its fix.
+PULL_ACTIONS = frozenset({"closed", "reopened", "synchronize"})
+
+
+class _Repo(BaseModel):
+    full_name: str
+
+
+class _Pull(BaseModel):
+    number: int
+
+
+class PullRequestEvent(BaseModel):
+    action: str
+    pull_request: _Pull
+    repository: _Repo
 
 
 def options(settings: Settings) -> TriageOptions:
@@ -54,14 +85,58 @@ def options(settings: Settings) -> TriageOptions:
         # tool only when asked, since each of its tries costs model requests.
         reproduce=bool(settings.sandbox),
         sandbox=bool(settings.sandbox) and settings.sandbox_tool,
+        delegate=settings.delegate,
+        delegate_attempts=settings.delegate_attempts,
+        delegate_deadline=settings.delegate_deadline,
+        proposal_deadline=settings.proposal_deadline,
     )
 
 
+# -- delegations: found by run, not by id ------------------------------------
+#
+# Every delegation on a pull request shares the PR's workflow id; each is its
+# own run of it. A handle without a run id names the newest, so these carry the
+# run id of what they list, or a closed delegation would be read, and approved,
+# as the one that replaced it.
+
+DELEGATIONS = "WorkflowType = 'delegation'"
+
+
+async def delegation_state(client: Client, workflow_id: str,
+                           run_id: str | None = None) -> DelegationState | None:
+    handle = client.get_workflow_handle(workflow_id, run_id=run_id,
+                                        result_type=DelegationState)
+    try:
+        desc = await handle.describe()
+        if desc.status == WorkflowExecutionStatus.COMPLETED:
+            return await handle.result()
+        if desc.status == WorkflowExecutionStatus.RUNNING:
+            return await handle.query("state", result_type=DelegationState,
+                                      rpc_timeout=timedelta(seconds=3))
+    except RPCError:
+        return None
+    return None
+
+
+async def find_delegation(client: Client, origin_run: int) -> tuple[str, str] | None:
+    """`(workflow id, run id)` of the delegation that fixes this failed run: the
+    id the dashboard knows a delegation by."""
+    async for wf in client.list_workflows(DELEGATIONS, limit=500):
+        if (await wf.memo()).get("origin_run") == origin_run:
+            return wf.id, wf.run_id
+    return None
+
+
+async def list_delegations(client: Client, limit: int) -> list[DelegationState]:
+    out = []
+    async for wf in client.list_workflows(DELEGATIONS, limit=min(limit, 500)):
+        state = await delegation_state(client, wf.id, wf.run_id)
+        if state is not None:
+            out.append(state)
+    return out
+
+
 def create_app(settings: Settings, client: Client | None = None) -> FastAPI:
-    if settings.delegate != "off":
-        raise RuntimeError(
-            "delegation still runs on the SQLite engine only; unset CI_TRIAGE_DELEGATE "
-            "or use `ci-triage serve --engine sqlite`")
     holder: dict[str, Client] = {}
 
     @asynccontextmanager
@@ -92,6 +167,8 @@ def create_app(settings: Settings, client: Client | None = None) -> FastAPI:
             raise HTTPException(401, "bad signature")
         if x_github_event == "ping":
             return {"ok": True, "pong": True}
+        if x_github_event == "pull_request":
+            return await _pull_request(body)
         if x_github_event != "workflow_run":
             return {"ok": True, "ignored": f"event {x_github_event!r}"}
         try:
@@ -101,8 +178,27 @@ def create_app(settings: Settings, client: Client | None = None) -> FastAPI:
         run = event.workflow_run
         if event.action != "completed":
             return {"ok": True, "ignored": f"action {event.action!r}"}
-        if (run.head_branch and FIX_BRANCH.match(run.head_branch)) or is_fix_run(run):
-            return {"ok": True, "ignored": "delegation runs are not handled by this engine"}
+        # A run on a fix branch is judged against its delegation, whatever its
+        # conclusion, and never triaged as a run of its own.
+        if run.head_branch and FIX_BRANCH.match(run.head_branch):
+            found = await _delegation_for(run.repository.full_name, run.head_branch)
+            if found is None:
+                return {"ok": True, "ignored": "fix branch with no open delegation"}
+            wf_id, memo = found
+            if memo.get("workflow_id") not in (None, run.workflow_id):
+                return {"ok": True, "ignored": "not the workflow the delegation follows"}
+            await _signal_run(wf_id, FixRun(run_id=run.id, run_attempt=run.run_attempt,
+                                            html_url=run.html_url))
+            return {"ok": True, "follow_up": wf_id}
+        if is_fix_run(run):
+            m = FIX_RUN_NAME.search(run.display_title or run.name or "")
+            found = await _delegation_for(run.repository.full_name, m.group(1)) if m else None
+            if found is None:
+                return {"ok": True, "ignored": "the fix workflow itself"}
+            await _signal_run(found[0], FixRun(
+                run_id=run.id, run_attempt=run.run_attempt, html_url=run.html_url,
+                fix_workflow=True, attempt=int(m.group(2)) if m and m.group(2) else None))
+            return {"ok": True, "fix_workflow": found[0]}
         if run.conclusion not in TRIAGE_CONCLUSIONS:
             return {"ok": True, "ignored": f"conclusion {run.conclusion!r}"}
 
@@ -124,6 +220,40 @@ def create_app(settings: Settings, client: Client | None = None) -> FastAPI:
         except WorkflowAlreadyStartedError:
             return {"ok": True, "duplicate": True}
         return {"ok": True, "queued": ref.workflow_id}
+
+    async def _pull_request(body: bytes) -> dict:
+        try:
+            event = PullRequestEvent.model_validate(json.loads(body))
+        except (ValueError, ValidationError) as exc:
+            raise HTTPException(422, f"unexpected payload: {exc}") from None
+        if event.action not in PULL_ACTIONS:
+            return {"ok": True, "ignored": f"action {event.action!r}"}
+        wf_id = delegation_workflow_id(event.repository.full_name, event.pull_request.number)
+        try:
+            await temporal().get_workflow_handle(wf_id).signal("pull_changed")
+        except RPCError:
+            return {"ok": True, "ignored": "no delegation on this pull request"}
+        return {"ok": True, "signalled": wf_id}
+
+    async def _delegation_for(repo: str, branch: str) -> tuple[str, dict] | None:
+        """The running delegation whose fix branch this is, with its memo.
+
+        Found by listing, not by id: the id is the PR's, which a run on the fix
+        branch does not carry. At most one delegation runs per pull request, so
+        the list is short.
+        """
+        query = "WorkflowType = 'delegation' AND ExecutionStatus = 'Running'"
+        async for wf in temporal().list_workflows(query, limit=500):
+            memo = await wf.memo()
+            if memo.get("repo") == repo and memo.get("fix_branch") == branch:
+                return wf.id, dict(memo)
+        return None
+
+    async def _signal_run(wf_id: str, run: FixRun) -> None:
+        try:
+            await temporal().get_workflow_handle(wf_id).signal("fix_run", run)
+        except RPCError as exc:  # it finished between the listing and the signal
+            raise HTTPException(409, f"{wf_id} is no longer running: {exc}") from None
 
     async def _state(workflow_id: str) -> RunState | None:
         handle = temporal().get_workflow_handle(workflow_id, result_type=RunState)
@@ -198,6 +328,51 @@ def create_app(settings: Settings, client: Client | None = None) -> FastAPI:
     async def reject(owner: str, name: str, run_id: int, attempt: int, review: ReviewRequest,
                      authorization: str | None = Header(None)) -> dict:
         return await _review(owner, name, run_id, attempt, False, review, authorization)
+
+    # -- delegations: the SQLite engine's routes, and its row's shape ---------
+
+    @app.get("/delegations")
+    async def delegations(limit: int = 50, authorization: str | None = Header(None)) -> list[dict]:
+        reads(authorization)
+        return [d.model_dump(mode="json") for d in await list_delegations(temporal(), limit)]
+
+    @app.get("/delegations/{origin_run}")
+    async def delegation_detail(origin_run: int,
+                                authorization: str | None = Header(None)) -> dict:
+        reads(authorization)
+        found = await find_delegation(temporal(), origin_run)
+        state = await delegation_state(temporal(), *found) if found else None
+        if state is None:
+            raise HTTPException(404, "no such delegation")
+        return state.model_dump(mode="json")
+
+    async def _review_delegation(origin_run: int, approve: bool, review: ReviewRequest,
+                                 authorization: str | None) -> dict:
+        require_token(settings, authorization)
+        found = await find_delegation(temporal(), origin_run)
+        if found is None:
+            raise HTTPException(404, "no such delegation")
+        decision = ReviewDecision(approve=approve, reviewer=review.reviewer, note=review.note)
+        try:
+            # Pinned to the run: a closed delegation refuses, rather than
+            # passing the approval on to a newer one on the same PR.
+            state = await temporal().get_workflow_handle(found[0], run_id=found[1]).execute_update(
+                "review", decision, result_type=DelegationState)
+        except WorkflowUpdateFailedError as exc:
+            raise HTTPException(409, str(exc.cause or exc)) from None
+        except RPCError as exc:
+            raise HTTPException(404, f"no such delegation awaiting review: {exc}") from None
+        return state.model_dump(mode="json")
+
+    @app.post("/delegations/{origin_run}/approve")
+    async def approve_delegation(origin_run: int, review: ReviewRequest,
+                                 authorization: str | None = Header(None)) -> dict:
+        return await _review_delegation(origin_run, True, review, authorization)
+
+    @app.post("/delegations/{origin_run}/reject")
+    async def reject_delegation(origin_run: int, review: ReviewRequest,
+                                authorization: str | None = Header(None)) -> dict:
+        return await _review_delegation(origin_run, False, review, authorization)
 
     app.state.settings = settings
     return app

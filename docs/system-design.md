@@ -74,6 +74,12 @@ drawn above, splits them: Temporal on Cloud SQL, the worker on Cloud Run.
    decision and refuses to approve a failed citation.
 8. **Post** (activity). Find the comment carrying the run's hidden marker and
    edit it, or create it. A retried post edits rather than duplicates.
+9. **Delegate** (child workflow, when `CI_TRIAGE_DELEGATE` is `review` or
+   `auto`). An eligible fix is handed to Claude in a workflow of its own, one
+   per pull request, which follows the fix branch's CI until it is fixed,
+   given up, or out of time ([TEMPORAL.md](../TEMPORAL.md#delegation), ADR
+   0015). It starts before step 7, so approving the delegation can approve
+   the diagnosis too.
 
 The workflow's `state` query answers `GET /runs`; its result is the final
 `RunState`.
@@ -109,6 +115,8 @@ as an `ApplicationError` whose type is that kind.
 | a delivery during a worker restart is kept | intake and worker are separate processes | chaos `webhook-while-down` |
 | a provider outage or quota does not fail a run | typed failures + retry policies | chaos `model-*`; `test_failures.py` |
 | a workflow change cannot silently break runs in flight | replay of a recorded history in CI | `test_temporal_replay.py` |
+| one delegation per pull request | delegation workflow id = `delegation/<repo>/<pr>` | `test_temporal_delegation.py` |
+| a redelivered fix-branch run is judged once | the delegation records the runs it was sent | `test_temporal_delegation.py` |
 
 ## Security
 
@@ -151,8 +159,9 @@ own throughput is not a concern at this volume.
 
 ## Not built yet
 
-- Delegation (handing a fix to Claude and following it through CI) still
-  runs on the SQLite engine; it moves next, as a child workflow.
+- Delegation on the Temporal engine has not been run end to end on
+  ci-triage-demo yet; its workflows are tested against a dev server with stub
+  activities, and its rules are the SQLite engine's, which have been.
 - Sandbox egress allowlist; Terraform `plan`/`apply` from CI; worker
   versioning for rolling deploys.
 - Progress streaming to the dashboard from the workflow, and the review
