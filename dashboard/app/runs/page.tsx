@@ -1,8 +1,10 @@
 import Link from "next/link";
 
+import { AutoRefresh } from "@/components/auto-refresh";
 import { CategoryBadge, DelegationBadge, ErrorPanel, StatusBadge } from "@/components/ui";
 import { AgentError, agentJson } from "@/lib/agent";
 import { DEMO, getRecordedRuns } from "@/lib/demo";
+import { isMoving, runTrack } from "@/lib/progress";
 import { type Delegation, OPEN_DELEGATION, type RunRecord } from "@/lib/types";
 
 export default async function RunsPage() {
@@ -40,6 +42,8 @@ export default async function RunsPage() {
   }
   const waiting = runs.filter((r) => r.status === "awaiting_review");
   const rest = runs.filter((r) => r.status !== "awaiting_review");
+  // The queue follows runs and fixes still on their way, then stops.
+  const live = runs.some(isMoving) || delegations.some((d) => OPEN_DELEGATION.includes(d.status));
 
   return (
     <div className="space-y-8">
@@ -50,6 +54,7 @@ export default async function RunsPage() {
           code change, or a citation failed verification.
         </p>
       </div>
+      <AutoRefresh active={live} />
       <RunTable title={`Waiting for a human (${waiting.length})`} runs={waiting} empty="Nothing waiting." />
       {delegations.length > 0 && <DelegationTable delegations={delegations} />}
       <RunTable title="Everything else" runs={rest} empty="No live runs yet. Point a GitHub App's webhook at the service." />
@@ -136,7 +141,7 @@ function RunTable({ title, runs, empty }: { title: string; runs: RunRecord[]; em
                     {r.verdict && <CategoryBadge category={r.verdict.category} />}
                   </td>
                   <td className="hidden max-w-md truncate px-4 py-2 text-xs text-muted md:table-cell">
-                    {r.reason ?? r.error}
+                    {isMoving(r) ? doing(r) : (r.reason ?? r.error)}
                   </td>
                   <td className="hidden whitespace-nowrap px-4 py-2 text-xs text-muted md:table-cell">
                     {new Date(r.received_at).toLocaleString()}
@@ -149,4 +154,9 @@ function RunTable({ title, runs, empty }: { title: string; runs: RunRecord[]; em
       )}
     </section>
   );
+}
+
+/** A moving run's note: what it is doing now, as its tracker says it. */
+function doing(r: RunRecord): string {
+  return runTrack(r).notes.findLast((n) => n !== null) ?? "running";
 }

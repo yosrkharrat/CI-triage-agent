@@ -161,6 +161,7 @@ own throughput is not a concern at this volume.
 
 - Sandbox egress allowlist; Terraform `plan`/`apply` from CI; worker
   versioning for rolling deploys.
-- Progress streaming to the dashboard from the workflow, and the review
-  "edit" decision.
+- The review "edit" decision. (Progress on the dashboard is polled, not
+  streamed: a run's page re-renders from the workflow's `state` query every
+  few seconds while it moves. See TEMPORAL.md → The dashboard.)
 - The deployed stack: Terraform is written, not applied.

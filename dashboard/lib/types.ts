@@ -121,6 +121,11 @@ export type RunRecord = {
   delegations?: Delegation[];
   /** How the verdict was reached: one line per tool call the agent made. */
   trail?: string[];
+  /** The Temporal engine's view: the workflow's current step and its id. */
+  step?: string;
+  workflow_id?: string;
+  /** Why no delegation was started, when delegation is on. */
+  delegation_reason?: string | null;
 };
 
 export type DelegationStatus =

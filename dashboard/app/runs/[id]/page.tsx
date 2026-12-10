@@ -1,12 +1,15 @@
 import Link from "next/link";
 
+import { AutoRefresh } from "@/components/auto-refresh";
 import { DelegationChain } from "@/components/delegation-chain";
+import { Pipeline } from "@/components/pipeline";
 import { ReviewForm } from "@/components/review-form";
 import { VerdictCard } from "@/components/verdict-card";
 import { CategoryBadge, ErrorPanel, Panel, StatusBadge } from "@/components/ui";
 import { AgentError, agentJson } from "@/lib/agent";
 import { DEMO, getRecordedRun } from "@/lib/demo";
-import type { CheckedVerdict, Delegation, RunRecord } from "@/lib/types";
+import { isMoving, runTrack } from "@/lib/progress";
+import { type CheckedVerdict, type Delegation, OPEN_DELEGATION, type RunRecord } from "@/lib/types";
 
 export default async function RunPage(props: PageProps<"/runs/[id]">) {
   const { id } = await props.params;
@@ -44,6 +47,10 @@ export default async function RunPage(props: PageProps<"/runs/[id]">) {
   }
   // A live capture is not in the demo's corpus, so it gets no link there.
   const fixture = DEMO ? undefined : r.fixture?.split("/").pop();
+  const track = runTrack(r);
+  // The page follows the run, and the fix it handed to Claude, until both land.
+  const live =
+    !DEMO && (isMoving(r) || (r.delegations ?? []).some((d) => OPEN_DELEGATION.includes(d.status)));
 
   return (
     <div className="space-y-6">
@@ -92,6 +99,9 @@ export default async function RunPage(props: PageProps<"/runs/[id]">) {
             rather than triaged on its own.
           </p>
         )}
+        {r.delegation_reason && !r.delegations?.length && (
+          <p className="mt-1 text-sm text-muted">{r.delegation_reason}</p>
+        )}
         {r.reviewed_by && (
           <p className="mt-1 text-sm text-muted">
             Reviewed by @{r.reviewed_by}
@@ -99,6 +109,18 @@ export default async function RunPage(props: PageProps<"/runs/[id]">) {
           </p>
         )}
       </div>
+
+      {r.kind !== "follow_up" && (
+        <div className="rounded-md border border-line bg-bg px-5 py-5">
+          <Pipeline
+            states={track.states}
+            notes={track.notes}
+            category={track.category}
+            terminus={track.terminus}
+          />
+        </div>
+      )}
+      <AutoRefresh active={live} />
 
       {!DEMO && r.status === "awaiting_review" && (
         <Panel title="Decide">
