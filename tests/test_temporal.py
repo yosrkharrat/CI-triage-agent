@@ -309,3 +309,32 @@ def test_history_replays_without_nondeterminism(env) -> None:  # type: ignore[no
 def test_route_is_typed_end_to_end() -> None:
     d = Diagnosis(verdict=verdict(), route=Route.AUTO_POST, route_reason="r")
     assert Diagnosis.model_validate_json(d.model_dump_json()) == d
+
+
+def test_an_approval_can_edit_the_words_but_not_the_evidence(env) -> None:  # type: ignore[no-untyped-def]
+    from ci_triage.models import VerdictEdit
+
+    stubs = Stubs(verdict(confidence=0.4, fix="restart the runner"))
+
+    async def go(client: Client) -> tuple[str, RunState]:
+        worker, handle = await start(client, stubs, OPTS, ref())
+        async with worker:
+            while (await handle.query(TriageWorkflow.state)).status is not Status.AWAITING_REVIEW:
+                await asyncio.sleep(0.1)
+            with pytest.raises(WorkflowUpdateFailedError) as refused:
+                await handle.execute_update(TriageWorkflow.review, ReviewDecision(
+                    approve=False, reviewer="octocat", edit=VerdictEdit(summary="no")))
+            done = await handle.execute_update(TriageWorkflow.review, ReviewDecision(
+                approve=True, reviewer="octocat",
+                edit=VerdictEdit(suggested_fix="pin the runner image")))
+            return str(refused.value.cause), done
+
+    why, state = run_in(env, go)
+    assert "an edit goes with an approval" in why
+    assert state.status is Status.POSTED
+    [post] = stubs.posts
+    assert "pin the runner image" in post.body and "restart the runner" not in post.body
+    assert "who edited its suggested fix" in post.body
+    # The agent's verdict is kept; the edit beside it.
+    assert state.verdict is not None and state.verdict.suggested_fix == "restart the runner"
+    assert state.review_edit is not None and state.review_edit.suggested_fix == "pin the runner image"

@@ -40,5 +40,9 @@ nobody reviews is closed when it fires.
 - An update needs a worker running to be validated; with every worker down a
   review call waits or times out, where v1 would have answered from the
   database.
-- Not built yet: the design doc's "edit" decision (approve with a changed
-  summary).
+- The design doc's "edit" decision (approve with a changed summary) was
+  built on 2026-12-10, on both engines: an approval may carry a `VerdictEdit`
+  of the summary and the suggested fix. The evidence and the category are not
+  editable, the agent's verdict is kept as it was with the edit beside it,
+  the posted comment names the reviewer who edited it, and the validator
+  refuses an edit with a rejection.

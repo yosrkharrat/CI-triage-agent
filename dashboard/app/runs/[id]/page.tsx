@@ -106,6 +106,7 @@ export default async function RunPage(props: PageProps<"/runs/[id]">) {
           <p className="mt-1 text-sm text-muted">
             Reviewed by @{r.reviewed_by}
             {r.review_note ? ` — “${r.review_note}”` : ""}
+            {r.review_edit ? " · edited the words before posting" : ""}
           </p>
         )}
       </div>
@@ -124,7 +125,7 @@ export default async function RunPage(props: PageProps<"/runs/[id]">) {
 
       {!DEMO && r.status === "awaiting_review" && (
         <Panel title="Decide">
-          <ReviewForm id={r.id} canApprove={r.evidence_ok === true} />
+          <ReviewForm id={r.id} canApprove={r.evidence_ok === true} verdict={r.verdict} />
         </Panel>
       )}
 

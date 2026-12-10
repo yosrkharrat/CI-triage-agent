@@ -3,7 +3,7 @@
 import { refresh } from "next/cache";
 
 import { AgentError, agentJson } from "@/lib/agent";
-import type { Delegation, RunRecord } from "@/lib/types";
+import type { Delegation, RunRecord, VerdictEdit } from "@/lib/types";
 
 export type ReviewResult = { ok: true; run?: RunRecord; delegation?: Delegation } | { ok: false; error: string };
 
@@ -20,12 +20,13 @@ export async function review(
   reviewer: string,
   note: string,
   target: "runs" | "delegations" = "runs",
+  edit?: VerdictEdit,
 ): Promise<ReviewResult> {
   try {
     const run = await agentJson<RunRecord & Delegation>(`/${target}/${id}/${action}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ reviewer: reviewer.trim(), note: note.trim() || null }),
+      body: JSON.stringify({ reviewer: reviewer.trim(), note: note.trim() || null, ...(edit ? { edit } : {}) }),
     });
     refresh();
     return target === "runs" ? { ok: true, run } : { ok: true, delegation: run };

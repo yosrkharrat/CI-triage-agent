@@ -205,6 +205,8 @@ _ADDED_COLUMNS = {
     "kind": "TEXT NOT NULL DEFAULT 'triage'",
     "delegation": "INTEGER",
     "trail": "TEXT",
+    #: A reviewer's edit to the words, kept beside the agent's verdict.
+    "review_edit": "TEXT",
 }
 #: The same, for `delegations`.
 _ADDED_DELEGATION_COLUMNS = {
@@ -252,6 +254,8 @@ class RunRecord:
     #: The diagnosis's category. A `dependency` fix may pin actions under
     #: `.github/workflows/`; nothing else may touch `.github/`.
     category: str = "regression"
+    #: A reviewer's change to the summary or suggested fix (`VerdictEdit`).
+    review_edit: dict | None = None
 
     @property
     def owner_repo(self) -> tuple[str, str]:
@@ -266,6 +270,7 @@ class RunRecord:
         d["verdict"] = json.loads(d["verdict"]) if d["verdict"] else None
         d["evidence_ok"] = None if d["evidence_ok"] is None else bool(d["evidence_ok"])
         d["trail"] = json.loads(d["trail"]) if d.get("trail") else []
+        d["review_edit"] = json.loads(d["review_edit"]) if d.get("review_edit") else None
         return cls(**d)
 
     def to_json(self) -> dict:
@@ -519,7 +524,8 @@ class Store:
             )
 
     def claim_review(
-        self, run: int, to: Status, *, reviewer: str, note: str | None = None
+        self, run: int, to: Status, *, reviewer: str, note: str | None = None,
+        edit: dict | None = None,
     ) -> RunRecord | None:
         """Move a run out of `awaiting_review`, recording who did it.
 
@@ -530,8 +536,9 @@ class Store:
         with self._conn() as db:
             row = db.execute(
                 "UPDATE runs SET status = ?, reviewed_by = ?, reviewed_at = ?, review_note = ?,"
-                " updated_at = ? WHERE id = ? AND status = ? RETURNING *",
-                (to.value, reviewer, now, note, now, run, Status.AWAITING_REVIEW.value),
+                " review_edit = ?, updated_at = ? WHERE id = ? AND status = ? RETURNING *",
+                (to.value, reviewer, now, note, json.dumps(edit) if edit is not None else None,
+                 now, run, Status.AWAITING_REVIEW.value),
             ).fetchone()
         return RunRecord._from_row(row) if row else None
 

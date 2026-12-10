@@ -93,6 +93,9 @@ export type RunStatus =
   | "failed"
   | "checked";
 
+/** The "edit" decision: a new summary, or a new suggested fix ("" removes it). */
+export type VerdictEdit = { summary?: string; suggested_fix?: string };
+
 export type RunRecord = {
   id: number;
   repo: string;
@@ -121,6 +124,8 @@ export type RunRecord = {
   delegations?: Delegation[];
   /** How the verdict was reached: one line per tool call the agent made. */
   trail?: string[];
+  /** A reviewer's change to the words before posting; `verdict` stays the agent's own. */
+  review_edit?: VerdictEdit | null;
   /** The Temporal engine's view: the workflow's current step and its id. */
   step?: string;
   workflow_id?: string;

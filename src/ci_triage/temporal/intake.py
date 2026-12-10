@@ -41,6 +41,7 @@ from ci_triage.service import (
     Settings,
     WorkflowRunEvent,
     is_fix_run,
+    no_edit,
     verify_signature,
 )
 from ci_triage.temporal.contracts import (
@@ -142,6 +143,7 @@ def run_record(state: RunState, *, workflow_id: str, started: datetime | None,
         "error": str(state.failure) if state.failure else None,
         "reviewed_by": state.reviewed_by, "reviewed_at": None,
         "review_note": state.review_note, "kind": "triage",
+        "review_edit": state.review_edit.model_dump(exclude_none=True) if state.review_edit else None,
         # A delegation is addressed by the failed run it fixes: this one.
         "delegation": state.ref.run_id if state.delegation else None,
         "trail": state.trail,
@@ -404,7 +406,10 @@ def create_app(settings: Settings, client: Client | None = None) -> FastAPI:
     async def _review_by_id(run_id: int, approve: bool, review: ReviewRequest,
                             authorization: str | None) -> dict:
         require_token(settings, authorization)
-        decision = ReviewDecision(approve=approve, reviewer=review.reviewer, note=review.note)
+        if not approve:
+            no_edit(review)
+        decision = ReviewDecision(approve=approve, reviewer=review.reviewer, note=review.note,
+                                  edit=review.edit)
         try:
             await review_run(temporal(), run_id, decision)
         except LookupError:
@@ -442,8 +447,11 @@ def create_app(settings: Settings, client: Client | None = None) -> FastAPI:
     async def _review(owner: str, name: str, run_id: int, attempt: int, approve: bool,
                       review: ReviewRequest, authorization: str | None) -> dict:
         require_token(settings, authorization)
+        if not approve:
+            no_edit(review)
         handle = temporal().get_workflow_handle(_workflow_id(owner, name, run_id, attempt))
-        decision = ReviewDecision(approve=approve, reviewer=review.reviewer, note=review.note)
+        decision = ReviewDecision(approve=approve, reviewer=review.reviewer, note=review.note,
+                                  edit=review.edit)
         try:
             state = await handle.execute_update("review", decision, result_type=RunState)
         except WorkflowUpdateFailedError as exc:
@@ -482,6 +490,7 @@ def create_app(settings: Settings, client: Client | None = None) -> FastAPI:
     async def _review_delegation(origin_run: int, approve: bool, review: ReviewRequest,
                                  authorization: str | None) -> dict:
         require_token(settings, authorization)
+        no_edit(review)
         found = await find_delegation(temporal(), origin_run)
         if found is None:
             raise HTTPException(404, "no such delegation")

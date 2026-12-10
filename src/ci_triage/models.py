@@ -334,6 +334,39 @@ class Verdict(BaseModel):
     )
 
 
+class VerdictEdit(BaseModel):
+    """A reviewer's changes to what a comment says, before it is posted.
+
+    Only the words: the summary, and the suggested fix ("" removes the
+    agent's). The evidence is what makes a comment trustworthy and the category
+    decides where a run goes, so neither is a reviewer's to change. The agent's
+    verdict is kept as it was; the edit is kept beside it.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    summary: str | None = Field(default=None, min_length=1, max_length=400)
+    suggested_fix: str | None = Field(default=None, max_length=4000)
+
+    def apply(self, v: Verdict) -> Verdict:
+        changes: dict[str, object] = {}
+        if self.summary is not None:
+            changes["summary"] = self.summary
+        if self.suggested_fix is not None:
+            changes["suggested_fix"] = self.suggested_fix or None
+        return v.model_copy(update=changes)
+
+    def changes(self, v: Verdict) -> list[str]:
+        """What this edit actually changes in `v`, as a reader would name it."""
+        after = self.apply(v)
+        out = []
+        if after.summary != v.summary:
+            out.append("summary")
+        if after.suggested_fix != v.suggested_fix:
+            out.append("suggested fix")
+        return out
+
+
 # --------------------------------------------------------------------------
 # The fix plan — what the planner hands Claude, checked against the code
 # --------------------------------------------------------------------------

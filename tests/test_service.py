@@ -416,6 +416,41 @@ def test_approving_a_proposed_fix_posts_it_and_names_the_reviewer(make):
     assert record.comment == body
 
 
+def test_a_reviewer_can_reword_the_summary_and_drop_the_fix_before_posting(make):
+    """The "edit" decision (ADR 0004): approve with changed words. The comment
+    says a person changed them; the agent's verdict is kept as it was."""
+    from ci_triage.service import _post_approved
+
+    client, store, pipeline, rid = _awaiting(make, _result(fix="add `permissions: contents: write`"))
+    r = _review(client, rid, "approve",
+                edit={"summary": "The token lacks write access to contents.", "suggested_fix": ""})
+    assert r.status_code == 200 and r.json()["status"] == "posted"
+    [(_, body, _)] = pipeline.posted
+    assert "The token lacks write access to contents." in body
+    assert "**Suggested fix**" not in body and "contents: write" not in body
+    assert "after review by @octocat, who edited its summary and suggested fix" in body
+
+    record = store.get(rid)
+    assert record.verdict["suggested_fix"] == "add `permissions: contents: write`"
+    assert record.review_edit == {"summary": "The token lacks write access to contents.",
+                                  "suggested_fix": ""}
+    # A post retried from the stored row (rate limit, restart) keeps the edit.
+    _post_approved(record, "octocat", store, pipeline, client.app.state.settings)
+    assert pipeline.posted[-1][1] == body
+
+
+def test_an_edit_goes_with_an_approval_only(make):
+    client, store, _pipeline, rid = _awaiting(make, _result(fix="x"))
+    r = _review(client, rid, "reject", edit={"summary": "y"})
+    assert r.status_code == 422 and store.get(rid).status is Status.AWAITING_REVIEW
+
+
+def test_an_edit_keeps_the_summary_within_the_agents_own_limit(make):
+    client, _, _, rid = _awaiting(make, _result(fix="x"))
+    assert _review(client, rid, "approve", edit={"summary": ""}).status_code == 422
+    assert _review(client, rid, "approve", edit={"summary": "s" * 401}).status_code == 422
+
+
 def test_a_reviewer_cannot_vouch_for_a_quote_that_is_not_in_the_log(make):
     client, store, pipeline, rid = _awaiting(make, _result(ok=False, confidence=0.99))
     r = _review(client, rid, "approve")

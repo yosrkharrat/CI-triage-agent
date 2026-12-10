@@ -71,7 +71,8 @@ drawn above, splits them: Temporal on Cloud SQL, the worker on Cloud Run.
    review; otherwise it is posted if there is an open PR and posting is on.
 7. **Review** (workflow update, when needed). The workflow waits on a durable
    timer for `review(decision)`. The update's validator refuses a second
-   decision and refuses to approve a failed citation.
+   decision and refuses to approve a failed citation. An approval may edit the
+   summary and the suggested fix, never the evidence; the comment says so.
 8. **Post** (activity). Find the comment carrying the run's hidden marker and
    edit it, or create it. A retried post edits rather than duplicates.
 9. **Delegate** (child workflow, when `CI_TRIAGE_DELEGATE` is `review` or
@@ -161,7 +162,4 @@ own throughput is not a concern at this volume.
 
 - Sandbox egress allowlist; Terraform `plan`/`apply` from CI; worker
   versioning for rolling deploys.
-- The review "edit" decision. (Progress on the dashboard is polled, not
-  streamed: a run's page re-renders from the workflow's `state` query every
-  few seconds while it moves. See TEMPORAL.md → The dashboard.)
 - The deployed stack: Terraform is written, not applied.
