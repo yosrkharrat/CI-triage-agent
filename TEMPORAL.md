@@ -210,6 +210,14 @@ no branch of its own:
   citation checked again, which reads the capture path the triage workflow
   keeps on its state.
 
+A run's page draws the rail-map tracker from the workflow's current `step`
+(`dashboard/lib/progress.ts`), and re-renders every three seconds while the
+run, or a delegation it started, is still moving, and not while the tab is
+hidden. Polling the `state` query, rather than streaming, is plenty at this
+volume, and needs nothing from the workflow but the step it already reports.
+A run on the SQLite engine, which reports no step, reads as investigating
+until it lands.
+
 ## Running it
 
 ```bash
