@@ -75,3 +75,19 @@ def test_category_descriptions_reach_the_json_schema():
     schema = Verdict.model_json_schema()
     assert "confidence" in schema["properties"]
     assert schema["properties"]["evidence"]["minItems"] == 1
+
+
+def test_an_edit_changes_only_the_words_it_names():
+    from ci_triage.models import Evidence, Verdict, VerdictEdit
+
+    v = Verdict(category="infra", confidence=0.9, summary="old", reasoning="r",
+                evidence=[Evidence(job_name="b", log_path="l", line_start=1, line_end=1,
+                                   quote="q", why="w")], suggested_fix="fix it")
+    assert VerdictEdit(summary="new").apply(v).summary == "new"
+    assert VerdictEdit(summary="new").apply(v).suggested_fix == "fix it"
+    assert VerdictEdit(suggested_fix="").apply(v).suggested_fix is None
+    assert VerdictEdit(summary="new").changes(v) == ["summary"]
+    assert VerdictEdit(summary="old", suggested_fix="").changes(v) == ["suggested fix"]
+    assert VerdictEdit().changes(v) == []
+    edited = VerdictEdit(summary="new", suggested_fix="other").apply(v)
+    assert (edited.category, edited.evidence, edited.confidence) == (v.category, v.evidence, v.confidence)

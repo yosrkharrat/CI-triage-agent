@@ -155,6 +155,9 @@ class TriageWorkflow:
         if decision.approve and not s.evidence_ok:
             raise ApplicationError(
                 "a citation failed verification; it can be rejected, not posted", type="conflict")
+        if decision.edit is not None and not decision.approve:
+            raise ApplicationError("an edit goes with an approval, not a rejection",
+                                   type="conflict")
 
     @workflow.signal
     def vouch(self, decision: ReviewDecision) -> None:
@@ -350,11 +353,11 @@ class TriageWorkflow:
             return Status.REJECTED, f"no reviewer within {opts.review_timeout}", ""
         d = self._decision
         assert d is not None and self._state is not None
-        self._move(reviewed_by=d.reviewer, review_note=d.note)
+        self._move(reviewed_by=d.reviewer, review_note=d.note, review_edit=d.edit)
         if not d.approve:
             return Status.REJECTED, f"rejected by {d.reviewer}", ""
         self._move(status=Status.APPROVED)
         assert self._state.verdict is not None
         body = render_comment(capture.run, self._state.verdict, approved_by=d.reviewer,
-                              trail=self._state.trail)
+                              trail=self._state.trail, edit=d.edit)
         return Status.POSTED, f"approved by {d.reviewer}", body

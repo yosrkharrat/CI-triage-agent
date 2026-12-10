@@ -14,7 +14,7 @@ from typing import ClassVar
 from pydantic import BaseModel, ConfigDict, Field
 
 from ci_triage.failures import Failure
-from ci_triage.models import Evidence, FixPlan, Route, Verdict, WorkflowRun
+from ci_triage.models import Evidence, FixPlan, Route, Verdict, VerdictEdit, WorkflowRun
 from ci_triage.store import DelegationStatus, Status
 
 TASK_QUEUE = "ci-triage"
@@ -117,6 +117,8 @@ class ReviewDecision(BaseModel):
     #: Shown in the posted comment as an @-mention, so held to a login's shape.
     reviewer: str = Field(pattern=r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
     note: str | None = Field(default=None, max_length=2000)
+    #: Approve with changed words: the "edit" decision (ADR 0004).
+    edit: VerdictEdit | None = None
 
 
 class TriageOptions(BaseModel):
@@ -160,6 +162,8 @@ class RunState(BaseModel):
     comment_url: str | None = None
     reviewed_by: str | None = None
     review_note: str | None = None
+    #: A reviewer's change to the words; `verdict` stays the agent's own.
+    review_edit: VerdictEdit | None = None
     failure: Failure | None = None
     updated_at: datetime | None = None
     #: Where the run was captured: what its citations are checked against.

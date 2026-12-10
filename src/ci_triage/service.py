@@ -74,7 +74,7 @@ from ci_triage.github import (
     save_fixture,
 )
 from ci_triage.guard import ChangedFile, GuardResult, guard
-from ci_triage.models import FixPlan, Job, Route, Verdict, WorkflowRun
+from ci_triage.models import FixPlan, Job, Route, Verdict, VerdictEdit, WorkflowRun
 from ci_triage.store import (
     Delegation,
     DelegationStatus,
@@ -230,6 +230,7 @@ def render_comment(
     *,
     approved_by: str | None = None,
     trail: list[str] | tuple[str, ...] = (),
+    edit: VerdictEdit | None = None,
 ) -> str:
     """The PR comment for one verdict.
 
@@ -239,8 +240,12 @@ def render_comment(
 
     Only called for a verdict whose citations all verified, so the evidence
     shown is the verdict's own. A suggested fix only reaches a comment through
-    a reviewer, and the footer names them.
+    a reviewer, and the footer names them. So does it when the reviewer changed
+    the words (`edit`): what a person wrote is never passed off as the agent's.
     """
+    edited = edit.changes(v) if edit is not None else []
+    if edit is not None:
+        v = edit.apply(v)
     lines = [
         comment_marker(run.id),
         f"### CI triage: **{v.category.value}** (confidence {v.confidence:.2f})",
@@ -276,6 +281,8 @@ def render_comment(
         lines += ["**Suggested fix**", "", v.suggested_fix, ""]
     if approved_by == AUTO_REVIEWER:
         why = "with its fix handed to Claude automatically (`CI_TRIAGE_DELEGATE=auto`)"
+    elif approved_by and edited:
+        why = f"after review by @{approved_by}, who edited its {' and '.join(edited)}"
     elif approved_by:
         why = f"after review by @{approved_by}"
     else:
@@ -596,8 +603,11 @@ def _post_approved(
     """
     assert claimed.fixture is not None and claimed.verdict is not None
     run, _, _ = load_fixture(Path(claimed.fixture))
+    # Read back from the row, so a post retried after a rate limit or a
+    # restart carries the reviewer's edit as the first attempt did.
+    edit = VerdictEdit.model_validate(claimed.review_edit) if claimed.review_edit else None
     body = render_comment(run, Verdict.model_validate(claimed.verdict), approved_by=reviewer,
-                          trail=claimed.trail)
+                          trail=claimed.trail, edit=edit)
     reason = (
         "posted with an automatic delegation" if reviewer == AUTO_REVIEWER
         else f"approved by {reviewer}"
@@ -630,8 +640,12 @@ def approve(
     store: Store,
     pipeline: Pipeline,
     settings: Settings,
+    edit: VerdictEdit | None = None,
 ) -> RunRecord:
     """Post a verdict a human has approved, or say why it cannot be.
+
+    With `edit`, the comment carries the reviewer's words in place of the
+    agent's summary or suggested fix, and says so.
 
     The same outcomes as the worker's, with the reviewer standing in for the
     routing policy — and only for it. The evidence rule still holds, and so do
@@ -643,7 +657,9 @@ def approve(
         raise ReviewConflict(
             f"run {record.id} cites a line that failed verification; it can be rejected, not posted"
         )
-    claimed = store.claim_review(record.id, Status.APPROVED, reviewer=reviewer, note=note)
+    claimed = store.claim_review(
+        record.id, Status.APPROVED, reviewer=reviewer, note=note,
+        edit=edit.model_dump(exclude_none=True) if edit is not None else None)
     if claimed is None:
         raise ReviewConflict(f"run {record.id} was reviewed by someone else first")
     _post_approved(claimed, reviewer, store, pipeline, settings)
@@ -1456,11 +1472,21 @@ class _Installation(BaseModel):
     id: int
 
 
+def no_edit(review: ReviewRequest) -> None:
+    """Refuse an edit anywhere but a run's approval: rejecting posts nothing,
+    and a delegation's brief is the diagnosis as the agent gave it."""
+    if review.edit is not None:
+        raise HTTPException(422, "an edit goes with an approval of a run, nowhere else")
+
+
 class ReviewRequest(BaseModel):
     #: Shown in the posted comment as an @-mention, so held to the shape of a
     #: GitHub login rather than trusted as free text.
     reviewer: str = Field(pattern=r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
     note: str | None = Field(default=None, max_length=2000)
+    #: Approve with changed words (the "edit" decision). Only with an approval
+    #: of a run; refused anywhere else.
+    edit: VerdictEdit | None = None
 
 
 class WorkflowRunEvent(BaseModel):
@@ -1624,6 +1650,7 @@ def create_app(
     def approve_delegation_route(
         delegation: int, review: ReviewRequest, authorization: str | None = Header(None)
     ) -> dict:
+        no_edit(review)
         d = _delegation(delegation, authorization)
         try:
             return approve_delegation(
@@ -1636,6 +1663,7 @@ def create_app(
     def reject_delegation_route(
         delegation: int, review: ReviewRequest, authorization: str | None = Header(None)
     ) -> dict:
+        no_edit(review)
         d = _delegation(delegation, authorization)
         try:
             return reject_delegation(d, review.reviewer, review.note, store).to_json()
@@ -1656,7 +1684,8 @@ def create_app(
     ) -> dict:
         record = _reviewable(run, authorization)
         try:
-            return approve(record, review.reviewer, review.note, store, worker.pipeline, settings).to_json()
+            return approve(record, review.reviewer, review.note, store, worker.pipeline, settings,
+                           edit=review.edit).to_json()
         except ReviewConflict as exc:
             raise HTTPException(409, str(exc)) from None
 
@@ -1664,6 +1693,7 @@ def create_app(
     def reject_run(
         run: int, review: ReviewRequest, authorization: str | None = Header(None)
     ) -> dict:
+        no_edit(review)
         record = _reviewable(run, authorization)
         try:
             return reject(record, review.reviewer, review.note, store).to_json()
