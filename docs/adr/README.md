@@ -19,3 +19,4 @@ stays.
 | [0010](0010-free-tier-default.md) | The free tier is the default shape; the managed shape is a switch | accepted, not yet applied |
 | [0012](0012-run-on-the-mac-until-a-cloud-is-available.md) | Run on the owner's Mac until a cloud is available (0011, Azure, is on the `azure-deploy` branch) | accepted |
 | [0013](0013-reproductions-as-github-actions-jobs.md) | Reproductions run as GitHub Actions jobs, after the verdict only | accepted |
+| [0014](0014-improve-through-releases-not-self-written-memory.md) | The agent improves through versioned releases, never by writing its own memory; every report and trace names its prompt and code version | accepted |

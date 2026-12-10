@@ -15,6 +15,10 @@ RUN useradd --uid 10001 --create-home app
 WORKDIR /app
 COPY --from=build --chown=app:app /app /app
 ENV PATH=/app/.venv/bin:$PATH PYDANTIC_AI_NO_BANNER=1 PYTHONUNBUFFERED=1
+# The commit the image was built from (deploy.yml passes it). There is no .git
+# in the image, so this is the only way a trace can say which code it traced.
+ARG CI_TRIAGE_VERSION=unknown
+ENV CI_TRIAGE_VERSION=$CI_TRIAGE_VERSION
 USER app
 EXPOSE 8080
 CMD ["ci-triage", "serve", "--engine", "temporal", "--host", "0.0.0.0", "--port", "8080"]

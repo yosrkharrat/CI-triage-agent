@@ -41,13 +41,14 @@ import re
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 
 from pydantic_ai.exceptions import AgentRunError, ModelHTTPError
 
+from ci_triage import version
 from ci_triage.agent import (
     MODEL,
     EvidenceCheck,
@@ -258,6 +259,9 @@ class EvalReport:
     started_at: datetime
     seconds: float
     stopped_early: str | None = None
+    #: `{"prompt": ..., "code": ...}` from `version.versions()`: which agent
+    #: this sweep scored (ADR 0014). Empty in reports built by hand in tests.
+    versions: dict[str, str] = field(default_factory=dict)
 
     # -- subsets -----------------------------------------------------------
 
@@ -471,6 +475,8 @@ class EvalReport:
         total = len(self.scores)
         lines = [
             f"eval — {self.model}, {total} fixture(s), {_duration(self.seconds)}",
+            *([f"agent — prompt {self.versions.get('prompt', '?')}, "
+               f"code {self.versions.get('code', '?')}"] if self.versions else []),
             "",
             _row("fixture", "label", "verdict", "conf", "route", "cites", "note"),
             _row(*("-" * min(w, _NOTE_MAX) for w in _WIDTHS)),
@@ -636,6 +642,7 @@ class EvalReport:
         return {
             "model": self.model,
             "max_lines": self.max_lines,
+            "versions": self.versions,
             "started_at": self.started_at.isoformat(),
             "seconds": round(self.seconds, 1),
             "stopped_early": self.stopped_early,
@@ -875,6 +882,7 @@ def run_eval(
         started_at=started_at,
         seconds=time.monotonic() - t0,
         stopped_early=stopped,
+        versions=version.versions(),
     )
 
 
