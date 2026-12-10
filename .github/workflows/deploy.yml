@@ -53,7 +53,8 @@ jobs:
           gcloud auth configure-docker "${REGISTRY%%/*}" --quiet
           for image in app:. sandbox:sandbox temporal:infra/temporal; do
             name=${image%%:*}; context=${image#*:}
-            docker build -t "$REGISTRY/$name:$TAG" -t "$REGISTRY/$name:latest" "$context"
+            docker build --build-arg CI_TRIAGE_VERSION="$TAG" \
+              -t "$REGISTRY/$name:$TAG" -t "$REGISTRY/$name:latest" "$context"
             docker push --all-tags "$REGISTRY/$name"
           done
 

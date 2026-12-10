@@ -300,6 +300,23 @@ def test_editing_the_prompt_invalidates_every_cached_verdict():
         agent_mod.INSTRUCTIONS = original
 
 
+def test_changing_what_the_model_is_shown_but_no_tool_output_invalidates_the_cache(monkeypatch):
+    """A tool description, the output schema or a loop limit changes the agent
+    without changing any tool's output, so the key carries the prompt version
+    as well (ADR 0014)."""
+    from ci_triage import version
+
+    version.prompt_version.cache_clear()
+    before = _cache_key(TriageContext(FIXTURE), MODEL)
+    monkeypatch.setattr(agent_mod, "REQUEST_LIMIT", agent_mod.REQUEST_LIMIT + 1)
+    version.prompt_version.cache_clear()
+    try:
+        assert _cache_key(TriageContext(FIXTURE), MODEL) != before
+    finally:
+        monkeypatch.undo()
+        version.prompt_version.cache_clear()
+
+
 def test_the_cache_key_separates_models():
     assert _cache_key(TriageContext(FIXTURE), "groq:openai/gpt-oss-120b") != _cache_key(
         TriageContext(FIXTURE), "groq:openai/gpt-oss-20b"

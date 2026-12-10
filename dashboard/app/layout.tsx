@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Barlow, Barlow_Condensed, JetBrains_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import Link from "next/link";
 
 import { DEMO } from "@/lib/demo";
@@ -7,13 +7,34 @@ import "./globals.css";
 
 // Barlow is drawn from California's highway and transit signage: the map's
 // station labels are set in its condensed cut, everything else in the regular.
-const barlow = Barlow({ variable: "--font-barlow", subsets: ["latin"], weight: ["400", "500", "600"] });
-const barlowCondensed = Barlow_Condensed({
-  variable: "--font-barlow-condensed",
-  subsets: ["latin"],
-  weight: ["500", "600", "700"],
+//
+// The fonts are checked in (app/fonts/, Latin subset, SIL OFL) rather than
+// loaded with next/font/google, which downloads them on every build. On
+// 2026-12-10 GitHub's runners twice failed to fetch JetBrains Mono, and the
+// whole build failed with them, for a change that touched no dashboard code.
+const barlow = localFont({
+  variable: "--font-barlow",
+  src: [
+    { path: "./fonts/barlow-400-latin.woff2", weight: "400" },
+    { path: "./fonts/barlow-500-latin.woff2", weight: "500" },
+    { path: "./fonts/barlow-600-latin.woff2", weight: "600" },
+  ],
 });
-const mono = JetBrains_Mono({ variable: "--font-jetbrains-mono", subsets: ["latin"], weight: ["400", "500"] });
+const barlowCondensed = localFont({
+  variable: "--font-barlow-condensed",
+  src: [
+    { path: "./fonts/barlow-condensed-500-latin.woff2", weight: "500" },
+    { path: "./fonts/barlow-condensed-600-latin.woff2", weight: "600" },
+    { path: "./fonts/barlow-condensed-700-latin.woff2", weight: "700" },
+  ],
+});
+const mono = localFont({
+  variable: "--font-jetbrains-mono",
+  src: [
+    { path: "./fonts/jetbrains-mono-400-latin.woff2", weight: "400" },
+    { path: "./fonts/jetbrains-mono-500-latin.woff2", weight: "500" },
+  ],
+});
 
 export const metadata: Metadata = {
   title: "ci-triage: why is CI red?",

@@ -135,7 +135,10 @@ One OpenTelemetry trace per run: Temporal's interceptor spans the workflow and
 each activity, and pydantic-ai's spans (model, tokens, tool calls) nest under
 `diagnose`. Exported to Langfuse, Logfire or any OTLP backend by environment
 (ADR 0008). The eval gate in CI fails a change whose citation rate drops
-significantly below the committed baseline (ADR 0005).
+significantly below the committed baseline (ADR 0005). Every span, eval report
+and gate result names the agent it came from: a hash of the prompt, tool
+schemas and loop limits, and the commit (ADR 0014). The agent keeps no memory
+of its own between runs; it changes only through a reviewed release.
 
 ## Capacity
 

@@ -172,12 +172,18 @@ def enable_tracing() -> bool:
     global _TRACING
     if _TRACING is not None:
         return _TRACING
+    from ci_triage import version
+
     token = os.environ.get("LOGFIRE_TOKEN")
     exporters = otlp_span_processors()
     logfire.configure(
         send_to_logfire=bool(token),
         token=token,
         service_name="ci-triage",
+        # On the resource, so every span of every exporter (Logfire, Langfuse,
+        # any OTLP backend) carries which agent it traced. ADR 0014.
+        service_version=version.code_version(),
+        resource_attributes={"ci_triage.prompt_version": version.prompt_version()},
         additional_span_processors=exporters,
         console=False,
     )
@@ -701,11 +707,20 @@ def _cache_key(ctx: TriageContext, model: str) -> str:
 
     The cost is reading the fixture's logs on a cache lookup, which is local
     work on a few hundred KB — nothing next to the request it avoids.
+
+    The rendered text is still not the whole question. Tool descriptions, the
+    output schema and the loop limits change the agent without changing any
+    tool's output, so the key carries `version.prompt_version()` too: the same
+    hash every eval report and trace names (ADR 0014). Adding it changed every
+    key once, on 2026-12-10, so verdicts answered before then are not served.
     """
+    from ci_triage import version
+
     h = hashlib.sha256()
     parts: tuple[str, ...] = (
         ctx.fixture.name,
         model,
+        f"prompt={version.prompt_version()}",
         # What the tools show after the first call depends on the run budget,
         # and nothing rendered below reflects it.
         f"run_chars={ctx.run_chars}",

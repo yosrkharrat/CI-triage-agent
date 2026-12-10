@@ -47,6 +47,11 @@ class Baseline(BaseModel):
     min_answered: int = Field(ge=1)
     #: Where the numbers came from, for whoever reads a failure.
     source: str = ""
+    #: `version.prompt_version()` of the agent the numbers were measured on
+    #: (ADR 0014). Informational: a changed prompt is what the gate exists to
+    #: judge, so it is named in the result and never a reason to fail. Absent
+    #: from baselines recorded before versions were.
+    prompt_version: str | None = None
 
     @property
     def rate(self) -> float:
@@ -63,6 +68,9 @@ class GateResult(BaseModel):
     cited: int
     verified: int
     unsound_auto_posts: int
+    #: The report's `{"prompt", "code"}`, empty for a report written before them.
+    versions: dict[str, str] = {}
+    baseline_prompt: str | None = None
 
     def render(self) -> str:
         head = "PASS" if self.passed else "FAIL"
@@ -74,9 +82,22 @@ class GateResult(BaseModel):
             f"(95% interval {lo:.0%} to {hi:.0%}); baseline {self.baseline_rate:.0%}",
             f"  fixtures answered: {self.answered}",
             f"  auto-posts resting on an invented quote: {self.unsound_auto_posts}",
+            f"  agent: {self._agent()}",
         ]
         lines += [f"  - {r}" for r in self.reasons]
         return "\n".join(lines)
+
+    def _agent(self) -> str:
+        prompt = self.versions.get("prompt")
+        code = self.versions.get("code")
+        if not prompt:
+            return "versions not recorded in this report"
+        said = f"prompt {prompt}, code {code or 'unknown'}"
+        if not self.baseline_prompt:
+            return f"{said}; baseline prompt not recorded"
+        if self.baseline_prompt == prompt:
+            return f"{said}; same prompt as the baseline"
+        return f"{said}; prompt changed since the baseline ({self.baseline_prompt})"
 
 
 def wilson(successes: int, n: int, z: float = 1.96) -> tuple[float, float]:
@@ -124,6 +145,8 @@ def judge(report: dict, baseline: Baseline) -> GateResult:
         passed=not reasons, reasons=reasons, rate=rate, interval=interval,
         baseline_rate=baseline.rate, answered=answered, cited=cited, verified=verified,
         unsound_auto_posts=unsound,
+        versions={k: str(v) for k, v in (report.get("versions") or {}).items()},
+        baseline_prompt=baseline.prompt_version,
     )
 
 
