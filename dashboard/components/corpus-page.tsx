@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { CopyButton } from "@/components/copy-button";
+import { Hero } from "@/components/hero";
 import { Pipeline } from "@/components/pipeline";
 import { PrComment } from "@/components/pr-comment";
 import { RunsTable } from "@/components/runs-table";
@@ -52,39 +53,29 @@ export async function CorpusPage() {
     <div className="space-y-20">
       {DEMO && (
         <>
-          <section>
-            <div className="grid gap-x-12 gap-y-6 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] lg:items-end">
-              <div>
-                <h1 className="font-display text-[56px] leading-[0.92] sm:text-[84px]">
-                  Why is CI red?
-                </h1>
-                <p className="mt-4 max-w-[34ch] font-display text-[26px] leading-tight text-muted sm:text-[30px]">
-                  An agent answers, and every log line it quotes is checked against the real log.
-                </p>
-              </div>
-              <div>
-                <p className="max-w-[60ch] text-[15.5px] leading-relaxed text-muted">
-                  It reads a failed GitHub Actions run (logs, diff, test history) and names the cause. A model can write
-                  a confident wrong answer, but it cannot fake a quote at line numbers that don&apos;t contain it, so
-                  nothing reaches the pull request on a quote the log doesn&apos;t hold. This demo replays recorded
-                  triages; no model is called.
-                </p>
-                <div className="mt-7 flex flex-wrap items-center gap-3">
-                  {firstReplay && (
-                    <Link href={`/fixtures/${firstReplay.name}`} className={PLATE}>
-                      Replay a triage <Arrow />
-                    </Link>
-                  )}
-                  <Link href="/runs" className={PLATE_OUTLINE}>
-                    See a fix chain
+          <Hero
+            actions={
+              <>
+                {firstReplay && (
+                  <Link href={`/fixtures/${firstReplay.name}`} className={PLATE}>
+                    Replay a triage <Arrow />
                   </Link>
-                  <a href="#install" className={PLATE_OUTLINE}>
-                    Add it to a repo
-                  </a>
-                </div>
-              </div>
-            </div>
+                )}
+                <Link href="/runs" className={PLATE_OUTLINE}>
+                  See a fix chain
+                </Link>
+                <a href="#install" className={PLATE_OUTLINE}>
+                  Add it to a repo
+                </a>
+              </>
+            }
+          >
+            Kintsugi reads a failed GitHub Actions run, names the cause, and proves it with the log&apos;s own lines. A
+            quote the log doesn&apos;t hold never reaches the pull request. This demo replays recorded runs; no model is
+            called.
+          </Hero>
 
+          <section>
             <figure className="mt-12" aria-label="The line every failed run rides: five stations, then posted, held or blocked">
               <Pipeline showDetail />
             </figure>
