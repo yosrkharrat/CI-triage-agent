@@ -707,9 +707,9 @@ arrives as a new `run_attempt`, and so as a new row.
 
 ## The dashboard
 
-![The dashboard: gpt-oss-120b triages a failed psf/black run live, and its one citation is verified against the log](assets/demo.gif)
+![The dashboard: the connected repos and their failed runs, then a failed Nona pull request opened to what broke, the two log lines that prove it, and the fix waiting for approval](assets/demo.gif)
 
-*Live triage of a failed `psf/black` run on gpt-oss-120b: the agent reads the logs, names the cause, and its citation (`0_check.txt:168-169`) is checked against the real log. Recorded in real time.*
+*The dashboard on two real repositories. A run failed on [Nona](https://github.com/yosrkharrat/Nona) PR #184; the agent (gpt-oss-120b) named the cause, a README that `ruff format --check` would reformat, and both lines it quoted were found in the log (`2_Lint and type check.txt`, lines 272 and 284). The suggested fix waits for a person to approve it.*
 
 `dashboard/` is a Next.js app on the Vercel AI SDK. Its setup is in
 [dashboard/README.md](dashboard/README.md).
