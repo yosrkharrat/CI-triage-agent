@@ -14,6 +14,10 @@ resting on a quote the log does not contain is never posted.
 
 *A real run, from the [demo repo](https://github.com/yosrkharrat/ci-triage-demo): a PR breaks a test, CI goes red, and the Action comments with the cause. Both log quotes were found at the lines it cites. [See the comment on PR #1](https://github.com/yosrkharrat/ci-triage-demo/pull/1).*
 
+![The dashboard: the connected repos and their failed runs, then a failed Nona pull request opened to what broke, the two log lines that prove it, and the fix waiting for approval](assets/demo.gif)
+
+*And the dashboard, on two real repositories. A run failed on [Nona](https://github.com/yosrkharrat/Nona) PR #184; the agent (gpt-oss-120b) named the cause, a README that `ruff format --check` would reformat, and both lines it quoted were found in the log (`2_Lint and type check.txt`, lines 272 and 284). The suggested fix waits for a person to approve it. [Try the public demo](https://ci-triage.vercel.app).*
+
 ## At a glance
 
 | | |
@@ -707,9 +711,7 @@ arrives as a new `run_attempt`, and so as a new row.
 
 ## The dashboard
 
-![The dashboard: the connected repos and their failed runs, then a failed Nona pull request opened to what broke, the two log lines that prove it, and the fix waiting for approval](assets/demo.gif)
-
-*The dashboard on two real repositories. A run failed on [Nona](https://github.com/yosrkharrat/Nona) PR #184; the agent (gpt-oss-120b) named the cause, a README that `ruff format --check` would reformat, and both lines it quoted were found in the log (`2_Lint and type check.txt`, lines 272 and 284). The suggested fix waits for a person to approve it.*
+*The recording at the top of this README shows it on two real repositories; a public version that replays recorded triages runs at [ci-triage.vercel.app](https://ci-triage.vercel.app).*
 
 `dashboard/` is a Next.js app on the Vercel AI SDK. Its setup is in
 [dashboard/README.md](dashboard/README.md).
